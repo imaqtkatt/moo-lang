@@ -199,7 +199,7 @@ fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
         typed::Expression::Variable(name) => lower_variable(ctx, name),
         typed::Expression::Constant(constant) => ir::Expr::Constant(lower_constant(constant)),
         typed::Expression::SelfRef => ir::Expr::SelfRef,
-        typed::Expression::LetIn(bind, value, next) => lower_let_in(ctx, bind, value, next),
+        typed::Expression::Let(bind, value) => lower_let(ctx, bind, value),
         typed::Expression::IfThenElse(condition, consequence, alternative) => {
             lower_if_then_else(ctx, condition, consequence, alternative)
         }
@@ -227,19 +227,19 @@ fn lower_variable(ctx: &mut Context, name: String) -> ir::Expr {
     ir::Expr::Variable(ctx.lookup_local(&name))
 }
 
-fn lower_let_in(
+fn lower_let(
     ctx: &mut Context,
     bind: String,
     value: typed::Typed<typed::Expression>,
-    next: typed::Typed<typed::Expression>,
+    // next: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
     let lowered_value = lower_typed_expr(value, ctx);
     let local = ctx.add_local(&bind);
 
-    let lowered_next = lower_typed_expr(next, ctx);
-    ctx.pop_local(&bind);
+    // let lowered_next = lower_typed_expr(next, ctx);
+    // ctx.pop_local(&bind);
 
-    ir::Expr::Let(local, lowered_value, lowered_next)
+    ir::Expr::Let(local, lowered_value)
 }
 
 fn lower_if_then_else(
@@ -272,11 +272,10 @@ fn lower_if_let_then_else(
 
         let lowered_consequence = lower_typed_expr(consequence, ctx);
 
-        let lowered_consequence = ir::Expression::new(ir::Expr::Let(
-            local,
-            nullable_ref.clone(),
-            lowered_consequence,
-        ));
+        let lowered_consequence = {
+            let r#let = ir::Expression::new(ir::Expr::Let(local, nullable_ref.clone()));
+            ir::Expression::new(ir::Expr::Seq(r#let, lowered_consequence))
+        };
 
         let lowered_alternative = lower_typed_expr(alternative, ctx);
 
@@ -296,9 +295,8 @@ fn lower_if_let_then_else(
     };
 
     // if_then_else
-    ir::Expr::Let(
-        nullable_local,
-        lowered_nullable,
+    ir::Expr::Seq(
+        ir::Expression::new(ir::Expr::Let(nullable_local, lowered_nullable)),
         ir::Expression::new(if_then_else),
     )
 }
@@ -345,7 +343,10 @@ fn lower_cascade(
         ir::Expr::Seq(ir::Expression::new(next), ir::Expression::new(acc))
     });
 
-    ir::Expr::Let(local_receiver, lowered_receiver, ir::Expression::new(seq))
+    ir::Expr::Seq(
+        ir::Expr::Let(local_receiver, lowered_receiver).into(),
+        ir::Expression::new(seq),
+    )
 }
 
 fn lower_pipe(

@@ -32,6 +32,6 @@ class Main
 
 let class Main main => bool
 def class Main main =>
-  let p = Boolean bool: true in
-  let q = Boolean bool: false in
+  p = Boolean bool: true;
+  q = Boolean bool: false;
   (p and: q) unwrap

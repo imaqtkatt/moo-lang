@@ -14,5 +14,5 @@ class Main
 
 let class Main main => int
 def class Main main =>
-  let lucky = new LuckyNumber n: null in
+  lucky = new LuckyNumber n: null;
   lucky get-or: 42

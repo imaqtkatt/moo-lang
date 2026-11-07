@@ -15,5 +15,5 @@ class Main
 
 let class Main main => str
 def class Main main =>
-  let s = String str: 'omegalul' in
+  s = String str: 'omegalul';
   s inner

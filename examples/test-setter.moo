@@ -12,7 +12,7 @@ class Main
 
 let class Main main => int
 def class Main main =>
-  let box = new Box inner: 40 in
+  box = new Box inner: 40;
   box set-inner: 41;
   box set-inner: 42;
   box inner

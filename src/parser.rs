@@ -169,27 +169,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression(&mut self) -> ParseResult<ast::Expression> {
+        // TODO: review this
         match self.peek() {
-            TokenType::Let => self.parse_let_in(),
-            TokenType::New => self.parse_new(),
-            TokenType::If => self.parse_if(),
+            // TokenType::Let => self.parse_let_in(),
+            // TokenType::New => self.parse_new(),
+            // TokenType::If => self.parse_if(),
             _ => self.parse_infix(Precedence::Lowest),
         }
-    }
-
-    fn parse_let_in(&mut self) -> ParseResult<ast::Expression> {
-        self.expect(TokenType::Let)?;
-        let ident = self.parse_ident()?;
-        self.expect(TokenType::Equal)?;
-        let value = self.parse_expression()?;
-        self.expect(TokenType::In)?;
-        let next = self.parse_expression()?;
-
-        Ok(ast::Expression::LetIn(
-            ident,
-            Box::new(value),
-            Box::new(next),
-        ))
     }
 
     fn parse_new(&mut self) -> ParseResult<ast::Expression> {
@@ -249,8 +235,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_prefix(&mut self) -> ParseResult<ast::Expression> {
+        match self.peek() {
+            TokenType::New => self.parse_new(),
+            TokenType::If => self.parse_if(),
+            _ => self.parse_primary(),
+        }
+    }
+
     fn parse_infix(&mut self, precedence: Precedence) -> ParseResult<ast::Expression> {
-        let mut lhs = self.parse_primary()?;
+        // let mut lhs = self.parse_primary()?;
+        let mut lhs = self.parse_prefix()?;
 
         loop {
             let p = self.precedence();

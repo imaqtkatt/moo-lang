@@ -7,7 +7,7 @@ pub mod ast {
         Field(String),
         Constant(Constant),
         SelfRef,
-        LetIn(String, Box<Expression>, Box<Expression>),
+        // LetIn(String, Box<Expression>, Box<Expression>),
         IfThenElse(Box<Expression>, Box<Expression>, Box<Expression>),
         IfLetThenElse(
             Box<Expression>,
@@ -107,7 +107,7 @@ pub mod typed {
         Variable(String),
         Constant(Constant),
         SelfRef,
-        LetIn(String, Typed<Expression>, Typed<Expression>),
+        Let(String, Typed<Expression>),
         IfThenElse(Typed<Expression>, Typed<Expression>, Typed<Expression>),
         IfLetThenElse(
             Typed<Expression>,
@@ -201,7 +201,7 @@ pub mod ir {
         Constant(Constant),
         SelfRef,
 
-        Let(Local, Expression, Expression),
+        Let(Local, Expression),
 
         If(Expression, Expression, Expression),
         IfNotNull(Expression, Expression, Expression),

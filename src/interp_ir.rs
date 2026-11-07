@@ -130,10 +130,10 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
         ir::Expr::Variable(local) => env.get_local(*local),
         ir::Expr::Constant(constant) => eval_ir_constant(constant),
         ir::Expr::SelfRef => env.self_ref(),
-        ir::Expr::Let(local, value, next) => {
+        ir::Expr::Let(local, value) => {
             let evaled_value = eval_ir_expr(env, value);
             env.put_local(local, evaled_value);
-            eval_ir_expr(env, next)
+            Value::Null
         }
         ir::Expr::If(condition, consequence, alternative) => {
             let evaled_condition = eval_ir_expr(env, condition);

@@ -447,18 +447,18 @@ impl Analyze for tree::ast::Expression {
                 tree::typed::Expression::SelfRef,
                 ctx.locals["self"].1,
             )),
-            tree::ast::Expression::LetIn(bind, value, next) => {
-                let value = r_value(*value)?;
-                let value = value.analyze(ctx)?;
+            // tree::ast::Expression::LetIn(bind, value, next) => {
+            //     let value = r_value(*value)?;
+            //     let value = value.analyze(ctx)?;
 
-                let next =
-                    ctx.scope(&bind, (Bind::Local, value.r#type), |ctx| next.analyze(ctx))?;
-                let next_t = next.r#type;
+            //     let next =
+            //         ctx.scope(&bind, (Bind::Local, value.r#type), |ctx| next.analyze(ctx))?;
+            //     let next_t = next.r#type;
 
-                let let_in = tree::typed::Expression::LetIn(bind, value, next);
+            //     let let_in = tree::typed::Expression::LetIn(bind, value, next);
 
-                Ok(Self::Output::new(let_in, next_t))
-            }
+            //     Ok(Self::Output::new(let_in, next_t))
+            // }
             tree::ast::Expression::IfThenElse(condition, consequence, alternative) => {
                 let condition = condition.analyze(ctx)?;
                 ctx.check_type(condition.r#type, BOOL_TYPE)?;
@@ -639,22 +639,36 @@ impl Analyze for tree::ast::Expression {
 
                 Ok(Self::Output::new(pipe, current_type))
             }
-            tree::ast::Expression::Assignment(field, new_value) => {
-                let tree::ast::Expression::Field(name) = l_value(*field)? else {
-                    unreachable!()
-                };
+            tree::ast::Expression::Assignment(field, new_value) => match l_value(*field)? {
+                tree::ast::Expression::Field(name) => {
+                    // let tree::ast::Expression::Field(name) = l_value(*field)? else {
+                    //     unreachable!()
+                    // };
 
-                let Ok((Bind::Field, t)) = ctx.lookup_local(&name) else {
-                    Err(AnalysisError::ExpectedFieldVariable)?
-                };
+                    let Ok((Bind::Field, t)) = ctx.lookup_local(&name) else {
+                        Err(AnalysisError::ExpectedFieldVariable)?
+                    };
 
-                let new_value = new_value.analyze(ctx)?;
-                ctx.check_type(new_value.r#type, t)?;
+                    let new_value = new_value.analyze(ctx)?;
+                    ctx.check_type(new_value.r#type, t)?;
 
-                let field_set = tree::typed::Expression::Store(name, new_value);
+                    let field_set = tree::typed::Expression::Store(name, new_value);
 
-                Ok(Self::Output::new(field_set, VOID_TYPE))
-            }
+                    Ok(Self::Output::new(field_set, VOID_TYPE))
+                }
+                tree::ast::Expression::Variable(name) => {
+                    let value = r_value(*new_value)?;
+                    let value = value.analyze(ctx)?;
+
+                    ctx.bind(&name, (Bind::Local, value.r#type));
+                    // ctx.scope(&name, value, scope)
+
+                    let r#let = tree::typed::Expression::Let(name, value);
+
+                    Ok(Self::Output::new(r#let, VOID_TYPE))
+                }
+                _ => todo!(),
+            },
             tree::ast::Expression::Call(receiver, selector, arguments) => {
                 // if receiver is referencing a class name generate a ClassCall
                 let selector = selector.selector();
@@ -751,11 +765,16 @@ impl Analyze for tree::ast::Expression {
 }
 
 fn l_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, AnalysisError> {
-    if let tree::ast::Expression::Field(_) = &tree {
-        Ok(tree)
-    } else {
-        Err(AnalysisError::ExpectedVariable)
+    match &tree {
+        tree::ast::Expression::Field(_) | tree::ast::Expression::Variable(_) => Ok(tree),
+        _ => Err(todo!()),
     }
+
+    // if let tree::ast::Expression::Field(_) = &tree {
+    //     Ok(tree)
+    // } else {
+    //     Err(AnalysisError::ExpectedVariable)
+    // }
 }
 
 fn r_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, AnalysisError> {
@@ -765,7 +784,7 @@ fn r_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, Analysi
         | tree::ast::Expression::Field(..)
         | tree::ast::Expression::Constant(..)
         | tree::ast::Expression::SelfRef
-        | tree::ast::Expression::LetIn(..)
+        // | tree::ast::Expression::LetIn(..)
         | tree::ast::Expression::IfThenElse(..)
         | tree::ast::Expression::IfLetThenElse(..)
         | tree::ast::Expression::Seq(..)

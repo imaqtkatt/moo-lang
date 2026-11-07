@@ -18,4 +18,4 @@ class Main
 
 let class Main main => Qux
 def class Main main =>
-  (new Foo) & to-Bar & to-Baz & to-Qux
+  new Foo & to-Bar & to-Baz & to-Qux
