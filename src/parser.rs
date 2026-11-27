@@ -7,6 +7,7 @@ use crate::{
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     current: crate::lexer::Token,
+    diagnostics: Diagnostics,
 }
 
 #[repr(u8)]
@@ -46,8 +47,14 @@ pub enum ParseError {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Diagnostic {
+pub struct Diagnostics {
     position: (usize, usize),
+}
+
+impl Diagnostics {
+    pub fn new() -> Self {
+        Self { position: (0, 0) }
+    }
 }
 
 impl std::fmt::Display for ParseError {
@@ -67,17 +74,22 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-type ParseResult<T> = std::result::Result<T, ParseError>;
+type ParseResult<T> = std::result::Result<T, (ParseError, Diagnostics)>;
 
 impl<'a> Parser<'a> {
     pub fn new(mut lexer: Lexer<'a>) -> Self {
         let current = lexer.next_token();
-        Self { lexer, current }
+        let diagnostics = Diagnostics::new();
+        Self {
+            lexer,
+            current,
+            diagnostics,
+        }
     }
 
-    fn error<A>(&mut self, e: ParseError, diag: &mut Diagnostic) -> ParseResult<A> {
-        diag.position = (self.current.start, self.current.end);
-        Err(e)
+    fn error<A>(&mut self, e: ParseError) -> ParseResult<A> {
+        self.diagnostics.position = (self.current.start, self.current.end);
+        Err((e, self.diagnostics))
     }
 
     fn expect(&mut self, expected: crate::lexer::TokenType) -> ParseResult<Token> {
@@ -85,7 +97,7 @@ impl<'a> Parser<'a> {
             Ok(self.eat())
         } else {
             let got = self.current;
-            Err(ParseError::ExpectedButGot { expected, got })
+            self.error(ParseError::ExpectedButGot { expected, got })
         }
     }
 
@@ -123,7 +135,7 @@ impl<'a> Parser<'a> {
                 let lexeme = self.lexer.lexeme(token);
                 Ok(String::from(lexeme))
             }
-            _ => Err(ParseError::ExpectedIdent),
+            _ => self.error(ParseError::ExpectedIdent),
         }
     }
 
@@ -133,7 +145,7 @@ impl<'a> Parser<'a> {
             let lexeme = self.lexer.lexeme(token);
             Ok(String::from(lexeme))
         } else {
-            Err(ParseError::ExpectedKeyword)
+            self.error(ParseError::ExpectedKeyword)
         }
     }
 
@@ -164,7 +176,7 @@ impl<'a> Parser<'a> {
 
                 Ok(ast::Expression::Group(Box::new(e)))
             }
-            _ => Err(ParseError::UnexpectedToken(self.current)),
+            _ => self.error(ParseError::UnexpectedToken(self.current)),
         }
     }
 
@@ -315,7 +327,7 @@ impl<'a> Parser<'a> {
             ast::Expression::Call(receiver, selector, arguments) => {
                 (*receiver, vec![(selector, arguments)])
             }
-            _ => Err(ParseError::ExpectedCall)?,
+            _ => self.error(ParseError::ExpectedCall)?,
         };
 
         loop {
@@ -374,7 +386,7 @@ impl<'a> Parser<'a> {
         match self.peek() {
             TokenType::Ident => self.parse_unary_call(lhs),
             TokenType::Keyword => self.parse_keyword_call(lhs),
-            _ => Err(ParseError::ExpectedCall),
+            _ => self.error(ParseError::ExpectedCall),
         }
     }
 
@@ -420,7 +432,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenType::RParens)?;
                 Ok(t)
             }
-            _ => Err(ParseError::UnexpectedToken(self.current)),
+            _ => self.error(ParseError::UnexpectedToken(self.current)),
         }
     }
 
@@ -468,7 +480,7 @@ impl<'a> Parser<'a> {
                 .parse_method_let()
                 .map(ast::TopLevel::MethodDeclaration),
             TokenType::Def => self.parse_method_def().map(ast::TopLevel::MethodDefinition),
-            _ => Err(ParseError::ExpectedTopLevel),
+            _ => self.error(ParseError::ExpectedTopLevel),
         }
     }
 

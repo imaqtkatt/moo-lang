@@ -121,7 +121,7 @@ pub struct TypeContext {
 }
 
 const NULL_TYPE: TypeId = TypeId(0);
-const VOID_TYPE: TypeId = TypeId(1);
+pub const VOID_TYPE: TypeId = TypeId(1);
 const INT_TYPE: TypeId = TypeId(2);
 const BOOL_TYPE: TypeId = TypeId(3);
 const STR_TYPE: TypeId = TypeId(4);
@@ -784,7 +784,6 @@ fn r_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, Analysi
         | tree::ast::Expression::Field(..)
         | tree::ast::Expression::Constant(..)
         | tree::ast::Expression::SelfRef
-        // | tree::ast::Expression::LetIn(..)
         | tree::ast::Expression::IfThenElse(..)
         | tree::ast::Expression::IfLetThenElse(..)
         | tree::ast::Expression::Seq(..)
@@ -859,174 +858,170 @@ impl Analyze for tree::ast::Type {
     }
 }
 
-impl Declare for tree::ast::ClassDefinition {
-    type Output = ();
+fn declare_class(
+    class: &tree::ast::ClassDefinition,
+    mut ctx: Context,
+) -> Result<Context, AnalysisError> {
+    let this = ctx.new_class();
 
-    fn declare(&self, mut ctx: Context) -> Result<(Self::Output, Context), AnalysisError> {
-        let this_class = ctx.new_class();
+    ctx.classes.insert(
+        class.class_name.clone(),
+        Class::non_defined(this, &class.generics),
+    );
 
-        ctx.classes.insert(
-            self.class_name.clone(),
-            Class::non_defined(this_class, &self.generics),
-        );
-
-        Ok(((), ctx))
-    }
+    Ok(ctx)
 }
 
-impl Define for tree::ast::ClassDefinition {
-    type Output = tree::typed::ClassDefinition;
+fn define_class(
+    class: tree::ast::ClassDefinition,
+    ctx: &mut Context,
+) -> Result<tree::typed::ClassDefinition, AnalysisError> {
+    let mut this_class = ctx.lookup_class(&class.class_name)?;
+    let class_type = this_class.class_type;
 
-    fn define(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError> {
-        let mut this_class = ctx.lookup_class(&self.class_name)?;
-        let class_type = this_class.class_type;
-
-        {
-            // println!("{:?}", this_class.generics);
-            for (id, name) in this_class.generics.iter().enumerate() {
-                let t = ctx.type_context.put(Type::TypeVar(TypeVar(id)));
-                this_class.type_vars.push(t);
-                ctx.bind_type_variable(name, t);
-            }
-
-            for (name, t) in self.fields.iter() {
-                let t = t.clone().analyze(ctx)?;
-                // println!("{name} = {t:?}");
-                this_class.fields.push((name.clone(), t))
-            }
-
-            println!(
-                "{} with id {:?} has fields {:?}",
-                self.class_name, class_type, self.fields
-            );
-
-            ctx.type_variables.clear();
+    {
+        // println!("{:?}", this_class.generics);
+        for (id, name) in this_class.generics.iter().enumerate() {
+            let t = ctx.type_context.put(Type::TypeVar(TypeVar(id)));
+            this_class.type_vars.push(t);
+            ctx.bind_type_variable(name, t);
         }
 
-        let fields = this_class.fields.clone();
-        ctx.classes.insert(self.class_name.clone(), this_class);
+        for (name, t) in class.fields.iter() {
+            let t = t.clone().analyze(ctx)?;
+            // println!("{name} = {t:?}");
+            this_class.fields.push((name.clone(), t))
+        }
 
-        Ok(Self::Output {
-            class_type,
-            class_name: self.class_name,
-            fields,
-        })
+        println!(
+            "{} with id {:?} has fields {:?}",
+            class.class_name, class_type, class.fields
+        );
+
+        ctx.type_variables.clear();
     }
+
+    let fields = this_class.fields.clone();
+    ctx.classes.insert(class.class_name.clone(), this_class);
+
+    Ok(tree::typed::ClassDefinition {
+        class_type,
+        class_name: class.class_name,
+        fields,
+    })
 }
 
-impl Declare for tree::ast::MethodDeclaration {
-    type Output = ();
+fn declare_method(
+    method: tree::ast::MethodDeclaration,
+    mut ctx: Context,
+) -> Result<Context, AnalysisError> {
+    let class = ctx.lookup_class(&method.receiver)?;
 
-    fn declare(&self, mut ctx: Context) -> Result<(Self::Output, Context), AnalysisError> {
-        let class = ctx.lookup_class(&self.receiver)?;
-
-        let (param_types, return_type) = {
-            // for (id, name) in class.generics.iter().enumerate() {
-            //     // TODO: we are probably wasting type insertions
-            //     let t = ctx.type_context.insert_type(Type::TypeVar(TypeVar(id)));
-            //     ctx.bind_type_variable(name, t);
-            // }
-            for (name, tv) in class.generics.iter().zip(class.type_vars.iter()) {
-                ctx.bind_type_variable(name, *tv);
-            }
-
-            let param_types = self
-                .parameters
-                .iter()
-                .cloned()
-                .map(|t| t.analyze(&mut ctx))
-                .collect::<Result<Vec<_>, _>>()?;
-            let return_type = self.body.clone().analyze(&mut ctx)?;
-
-            ctx.type_variables.clear();
-
-            (param_types, return_type)
-        };
-
-        let method = Method {
-            param_types,
-            return_type,
-        };
-
-        let assoc = match self.method_type {
-            tree::ast::MethodType::Class => &mut ctx.class_methods,
-            tree::ast::MethodType::Instance => &mut ctx.instance_methods,
-        };
-        assoc.insert((class.class_type, self.selector.clone()), method);
-
-        Ok(((), ctx))
-    }
-}
-
-impl Define for tree::ast::MethodDefinition {
-    type Output = tree::typed::MethodDefinition;
-
-    fn define(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError> {
-        let class = ctx.lookup_class(&self.receiver)?;
-
-        // let mut generics = Vec::new();
+    let (param_types, return_type) = {
         // for (id, name) in class.generics.iter().enumerate() {
         //     // TODO: we are probably wasting type insertions
-        //     let g = ctx.type_context.insert_type(Type::TypeVar(TypeVar(id)));
-        //     ctx.bind_type_variable(name, g);
-        //     generics.push(g);
+        //     let t = ctx.type_context.insert_type(Type::TypeVar(TypeVar(id)));
+        //     ctx.bind_type_variable(name, t);
         // }
         for (name, tv) in class.generics.iter().zip(class.type_vars.iter()) {
             ctx.bind_type_variable(name, *tv);
         }
 
-        let method = match self.method_type {
-            tree::ast::MethodType::Class => {
-                ctx.lookup_class_method(class.class_type, self.selector.clone())
-            }
-            tree::ast::MethodType::Instance => {
-                ctx.lookup_instance_method(class.class_type, self.selector.clone())
-            }
-        };
-        let method = method.map_err(|e| match e {
-            AnalysisError::UnboundClassMethod(s) | AnalysisError::UnboundInstanceMethod(s) => {
-                AnalysisError::MissingDeclaration(s)
-            }
-            _ => unreachable!(),
-        })?;
-
-        let body = {
-            if matches!(self.method_type, tree::ast::MethodType::Instance) {
-                ctx.locals.insert(
-                    String::from("self"),
-                    (
-                        Bind::Local,
-                        ctx.type_context
-                            .put(Type::Class(class.class_type, class.type_vars)),
-                    ),
-                );
-
-                for (a, b) in class.fields.iter().cloned() {
-                    _ = ctx.bind(&a, (Bind::Field, b));
-                }
-            }
-            for (a, b) in self.parameters.iter().zip(method.param_types.iter()) {
-                _ = ctx.bind(a, (Bind::Local, *b));
-            }
-
-            let body = self.body.analyze(ctx)?;
-            ctx.check_type(body.r#type, method.return_type)?;
-            ctx.locals.clear();
-            body
-        };
+        let param_types = method
+            .parameters
+            .iter()
+            .cloned()
+            .map(|t| t.analyze(&mut ctx))
+            .collect::<Result<Vec<_>, _>>()?;
+        let return_type = method.body.clone().analyze(&mut ctx)?;
 
         ctx.type_variables.clear();
 
-        Ok(Self::Output {
-            method_type: self.method_type.into(),
-            receiver: self.receiver.clone(),
-            selector: self.selector.clone(),
-            parameters: self.parameters.clone(),
-            parameter_types: method.param_types.clone(),
-            return_type: method.return_type,
-            body,
-        })
+        (param_types, return_type)
+    };
+
+    let method_ = Method {
+        param_types,
+        return_type,
+    };
+
+    let assoc = match method.method_type {
+        tree::ast::MethodType::Class => &mut ctx.class_methods,
+        tree::ast::MethodType::Instance => &mut ctx.instance_methods,
+    };
+    assoc.insert((class.class_type, method.selector.clone()), method_);
+
+    Ok(ctx)
+}
+
+fn define_method(
+    method: tree::ast::MethodDefinition,
+    ctx: &mut Context,
+) -> Result<tree::typed::MethodDefinition, AnalysisError> {
+    let class = ctx.lookup_class(&method.receiver)?;
+
+    // let mut generics = Vec::new();
+    // for (id, name) in class.generics.iter().enumerate() {
+    //     // TODO: we are probably wasting type insertions
+    //     let g = ctx.type_context.insert_type(Type::TypeVar(TypeVar(id)));
+    //     ctx.bind_type_variable(name, g);
+    //     generics.push(g);
+    // }
+    for (name, tv) in class.generics.iter().zip(class.type_vars.iter()) {
+        ctx.bind_type_variable(name, *tv);
     }
+
+    let method_type = match method.method_type {
+        tree::ast::MethodType::Class => {
+            ctx.lookup_class_method(class.class_type, method.selector.clone())
+        }
+        tree::ast::MethodType::Instance => {
+            ctx.lookup_instance_method(class.class_type, method.selector.clone())
+        }
+    };
+    let method_type = method_type.map_err(|e| match e {
+        AnalysisError::UnboundClassMethod(s) | AnalysisError::UnboundInstanceMethod(s) => {
+            AnalysisError::MissingDeclaration(s)
+        }
+        _ => unreachable!(),
+    })?;
+
+    let body = {
+        if matches!(method.method_type, tree::ast::MethodType::Instance) {
+            ctx.locals.insert(
+                String::from("self"),
+                (
+                    Bind::Local,
+                    ctx.type_context
+                        .put(Type::Class(class.class_type, class.type_vars)),
+                ),
+            );
+
+            for (a, b) in class.fields.iter().cloned() {
+                _ = ctx.bind(&a, (Bind::Field, b));
+            }
+        }
+        for (a, b) in method.parameters.iter().zip(method_type.param_types.iter()) {
+            _ = ctx.bind(a, (Bind::Local, *b));
+        }
+
+        let body = method.body.analyze(ctx)?;
+        ctx.check_type(body.r#type, method_type.return_type)?;
+        ctx.locals.clear();
+        body
+    };
+
+    ctx.type_variables.clear();
+
+    Ok(tree::typed::MethodDefinition {
+        method_type: method.method_type.into(),
+        receiver: method.receiver.clone(),
+        selector: method.selector.clone(),
+        parameters: method.parameters.clone(),
+        parameter_types: method_type.param_types.clone(),
+        return_type: method_type.return_type,
+        body,
+    })
 }
 
 // TODO: should assert that 'Main main' exists and has signature '[] => void'
@@ -1093,22 +1088,20 @@ pub fn analyze_program(
     let (class_defs, method_decls, method_defs) = extract_top_levels(decls);
 
     for class_definition in class_defs.iter() {
-        let ((), new_context) = class_definition.clone().declare(ctx)?;
-        ctx = new_context
+        ctx = declare_class(class_definition, ctx)?
     }
 
     for class_definition in class_defs.into_iter() {
-        let c = class_definition.define(&mut ctx)?;
+        let c = define_class(class_definition, &mut ctx)?;
         top_levels.push(tree::typed::TopLevel::ClassDefinition(c));
     }
 
     for method_declaration in method_decls.into_iter() {
-        let ((), new_context) = method_declaration.declare(ctx)?;
-        ctx = new_context;
+        ctx = declare_method(method_declaration, ctx)?
     }
 
     for method_definition in method_defs.into_iter() {
-        let md = method_definition.define(&mut ctx)?;
+        let md = define_method(method_definition, &mut ctx)?;
         top_levels.push(tree::typed::TopLevel::MethodDefinition(md));
     }
 

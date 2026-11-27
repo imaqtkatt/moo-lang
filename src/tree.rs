@@ -189,7 +189,6 @@ pub mod typed {
     }
 }
 
-#[allow(unused)]
 pub mod ir {
     use std::rc::Rc;
 
@@ -300,5 +299,128 @@ pub mod ir {
         pub return_type: sema::TypeId,
         pub locals: usize,
         pub body: Expression,
+    }
+}
+
+pub mod bb {
+    use crate::{sema, shared::Selector};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Local(pub u32);
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Value {
+        Unit,
+        SelfRef,
+        Phi(Box<Value>, Box<Value>),
+        Value(u32),
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum Instruction {
+        Null,
+        Int(i32),
+        String(u32),
+        SelfRef,
+        Load(Local),
+        Store {
+            local: Local,
+            src: Value,
+        },
+        IsNull {
+            val: Value,
+        },
+        FieldGet {
+            recv: Value,
+            offset: u32,
+        },
+        FieldSet {
+            recv: Value,
+            val: Value,
+            offset: u32,
+        },
+        InstanceCall {
+            method: u32,
+            recv: Value,
+            args: Vec<Value>,
+        },
+        StaticCall {
+            class: u32,
+            method: u32,
+            args: Vec<Value>,
+        },
+        Instantiate {
+            class: u32,
+            args: Vec<Value>,
+        },
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Block {
+        pub id: BlockId,
+        pub instructions: Vec<Instruction>,
+        pub termination: Termination,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct BlockId(pub usize);
+
+    impl Block {
+        pub fn new(block_id: BlockId) -> Self {
+            Self {
+                id: block_id,
+                instructions: Vec::new(),
+                termination: Termination::Return,
+            }
+        }
+
+        pub fn push(&mut self, instruction: Instruction) {
+            self.instructions.push(instruction);
+        }
+
+        pub fn terminate(&mut self, termination: Termination) {
+            self.termination = termination;
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum Termination {
+        Jump(BlockId),
+        Branch(Value, BlockId, BlockId),
+        Return,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct MethodId(pub usize);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ClassId(pub usize);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MethodType {
+        Class,
+        Instance,
+    }
+
+    pub struct Method {
+        pub id: MethodId,
+        pub receiver: ClassId,
+        pub selector: Selector,
+        pub method_type: MethodType,
+        pub parameters: Vec<sema::TypeId>,
+        pub return_type: sema::TypeId,
+        pub locals: usize,
+        pub main_block: BlockId,
+        pub blocks: Vec<Block>,
+    }
+
+    impl std::fmt::Debug for Method {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            writeln!(f, "main_block = {:?}", self.main_block)?;
+            for block in self.blocks.iter() {
+                writeln!(f, "{block:?}")?;
+            }
+            writeln!(f)
+        }
     }
 }

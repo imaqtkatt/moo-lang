@@ -1,5 +1,6 @@
 use std::io::Read;
 
+mod basic_blocks;
 mod builtins;
 mod interp_ir;
 mod lexer;
@@ -29,10 +30,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let lexer = lexer::Lexer::new(&source_buf);
 
     let mut parser = parser::Parser::new(lexer);
+
     let program = match parser.parse_program() {
         Ok(value) => value,
-        Err(e) => {
+        Err((e, diagnostics)) => {
             eprintln!("{e}");
+            eprintln!("{diagnostics:?}");
             std::process::exit(0);
         }
     };

@@ -87,14 +87,14 @@ struct Frame {
     curr_class: ir::ClassId,
     curr_method: ir::MethodId,
 
-    self_ref: Value,
+    self_reg: Value,
     locals: Vec<Value>,
 }
 
 impl Env {
-    fn self_ref(&self) -> Value {
+    fn self_reg(&self) -> Value {
         let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].self_ref.clone()
+        self.frames[curr_frame].self_reg.clone()
     }
 
     fn get_local(&self, ir::Local(idx): ir::Local) -> Value {
@@ -129,7 +129,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
     match e {
         ir::Expr::Variable(local) => env.get_local(*local),
         ir::Expr::Constant(constant) => eval_ir_constant(constant),
-        ir::Expr::SelfRef => env.self_ref(),
+        ir::Expr::SelfRef => env.self_reg(),
         ir::Expr::Let(local, value) => {
             let evaled_value = eval_ir_expr(env, value);
             env.put_local(local, evaled_value);
@@ -149,7 +149,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
             eval_ir_expr(env, b)
         }
         ir::Expr::FieldGet(_instance, _field_id, offset) => {
-            let Value::Instance(instance) = env.self_ref() else {
+            let Value::Instance(instance) = env.self_reg() else {
                 unreachable!()
             };
             let fields = instance.fields.borrow();
@@ -157,7 +157,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
         }
         ir::Expr::FieldSet(_receiver, _field_id, offset, value) => {
             let value = eval_ir_expr(env, value);
-            let Value::Instance(instance) = env.self_ref() else {
+            let Value::Instance(instance) = env.self_reg() else {
                 unreachable!()
             };
             let mut fields = instance.fields.borrow_mut();
@@ -211,7 +211,7 @@ fn method_call(env: &mut Env, method: ir::Method, new_self: Value, arguments: Ve
     env.frames.push(Frame {
         curr_class: method.receiver,
         curr_method: method.id,
-        self_ref: new_self,
+        self_reg: new_self,
         locals: new_locals,
     });
 

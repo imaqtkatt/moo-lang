@@ -159,6 +159,9 @@ impl Context {
             body: lowered_body,
         };
 
+        let foo = crate::basic_blocks::ir_method_to_bb(&self.methods, ir_method.clone());
+        println!("{foo:?}");
+
         self.methods.insert(method_id, ir_method);
 
         self.classes
