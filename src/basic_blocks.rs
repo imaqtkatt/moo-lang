@@ -13,7 +13,7 @@ struct Ctx<'ctx> {
 
 impl Ctx<'_> {
     pub fn method_returns_void(&self, method: u32) -> bool {
-        self.methods[&ir::MethodId(method as usize)].return_type == crate::sema::VOID_TYPE
+        self.methods[&ir::MethodId(method)].return_type.is_void()
     }
 
     pub fn push(&mut self, block_id: bb::BlockId, instruction: bb::Instruction) {
@@ -27,7 +27,7 @@ impl Ctx<'_> {
     pub fn new_value(&mut self) -> bb::Value {
         let id = self.registers.len();
         self.registers.push(());
-        bb::Value::Value(id as u32)
+        bb::Value::Ref(id as u32)
     }
 
     pub fn new_block(&mut self) -> bb::BlockId {
@@ -56,7 +56,11 @@ pub fn ir_method_to_bb(
     let mut method_blk = ctx.new_block();
     let main_block = method_blk;
 
-    ir_expr_to_bb(&mut ctx, &mut method_blk, None, &method.body);
+    let dst = ir_expr_to_bb(&mut ctx, &mut method_blk, None, &method.body);
+
+    if !matches!(dst, bb::Value::Unit) {
+        ctx.blocks[method_blk.0].terminate(bb::Termination::Return(dst));
+    }
 
     bb::Method {
         id: bb::MethodId(method.id.0),
@@ -82,27 +86,48 @@ fn ir_expr_to_bb(
 ) -> bb::Value {
     let ret = match e {
         ir::Expr::Variable(local) => {
-            ctx.push(*curr, bb::Instruction::Load(bb::Local(local.0 as u32)));
-            ctx.new_value()
+            let dst = ctx.new_value();
+            ctx.push(
+                *curr,
+                bb::Instruction::Load {
+                    dst: dst.clone(),
+                    local: bb::Local(local.0),
+                },
+            );
+            dst
         }
         ir::Expr::Constant(constant) => {
-            let instr = match constant {
-                ir::Constant::Null => bb::Instruction::Null,
-                ir::Constant::Int(i) => bb::Instruction::Int(*i),
-                ir::Constant::Bool(true) => bb::Instruction::Int(1),
-                ir::Constant::Bool(false) => bb::Instruction::Int(0),
-                ir::Constant::Str(s) => bb::Instruction::String(ctx.push_string(s.clone())),
+            let src = match constant {
+                ir::Constant::Null => bb::Constant::Null,
+                ir::Constant::Int(i) => bb::Constant::Int(*i),
+                ir::Constant::Bool(true) => bb::Constant::Int(1),
+                ir::Constant::Bool(false) => bb::Constant::Int(0),
+                ir::Constant::Str(s) => bb::Constant::String(ctx.push_string(s.clone())),
             };
-            ctx.push(*curr, instr);
-            ctx.new_value()
+            let dst = ctx.new_value();
+            ctx.push(
+                *curr,
+                bb::Instruction::Constant {
+                    dst: dst.clone(),
+                    src,
+                },
+            );
+            dst
         }
         ir::Expr::SelfRef => {
-            ctx.push(*curr, bb::Instruction::SelfRef);
-            bb::Value::SelfRef
+            let dst = ctx.new_value();
+            ctx.push(
+                *curr,
+                bb::Instruction::Constant {
+                    dst: dst.clone(),
+                    src: bb::Constant::SelfRef,
+                },
+            );
+            dst
         }
         ir::Expr::Let(local, expr) => {
             let instr = bb::Instruction::Store {
-                local: bb::Local(local.0 as u32),
+                local: bb::Local(local.0),
                 src: ir_expr_to_bb(ctx, curr, continuation, expr),
             };
             ctx.push(*curr, instr);
@@ -130,7 +155,13 @@ fn ir_expr_to_bb(
         ir::Expr::IfNotNull(expr, cons, altr) => {
             let val = ir_expr_to_bb(ctx, curr, continuation, expr);
             let cond = ctx.new_value();
-            ctx.push(*curr, bb::Instruction::IsNull { val });
+            ctx.push(
+                *curr,
+                bb::Instruction::IsNull {
+                    dst: cond.clone(),
+                    src: val,
+                },
+            );
 
             let mut cons_blk = ctx.new_block();
             let mut altr_blk = ctx.new_block();
@@ -149,18 +180,21 @@ fn ir_expr_to_bb(
             bb::Value::Phi(Box::new(cons), Box::new(altr))
         }
         ir::Expr::Seq(expr, expr1) => {
-            let a = ir_expr_to_bb(ctx, curr, continuation, expr);
-            assert_eq!(bb::Value::Unit, a);
+            let bb::Value::Unit = ir_expr_to_bb(ctx, curr, continuation, expr) else {
+                unreachable!()
+            };
             ir_expr_to_bb(ctx, curr, continuation, expr1)
         }
         ir::Expr::FieldGet(instance, _, offset) => {
             let recv = ir_expr_to_bb(ctx, curr, continuation, instance);
+            let dst = ctx.new_value();
             let instr = bb::Instruction::FieldGet {
+                dst: dst.clone(),
                 recv,
-                offset: *offset as u32,
+                offset: *offset,
             };
             ctx.push(*curr, instr);
-            ctx.new_value()
+            dst
         }
         ir::Expr::FieldSet(instance, _, offset, value) => {
             let val = ir_expr_to_bb(ctx, curr, continuation, value);
@@ -168,7 +202,7 @@ fn ir_expr_to_bb(
             let instr = bb::Instruction::FieldSet {
                 recv,
                 val,
-                offset: *offset as u32,
+                offset: *offset,
             };
             ctx.push(*curr, instr);
             bb::Value::Unit
@@ -179,52 +213,58 @@ fn ir_expr_to_bb(
                 .map(|e| ir_expr_to_bb(ctx, curr, continuation, e))
                 .collect();
             let recv = ir_expr_to_bb(ctx, curr, continuation, instance);
+            let dst = if ctx.method_returns_void(method_id.0) {
+                bb::Value::Unit
+            } else {
+                ctx.new_value()
+            };
             ctx.push(
                 *curr,
                 bb::Instruction::InstanceCall {
-                    method: method_id.0 as u32,
+                    dst: dst.clone(),
+                    method: method_id.0,
                     recv,
                     args,
                 },
             );
-            if ctx.method_returns_void(method_id.0 as u32) {
-                bb::Value::Unit
-            } else {
-                ctx.new_value()
-            }
+            dst
         }
         ir::Expr::ClassCall(class_id, method_id, exprs) => {
             let args = exprs
                 .iter()
                 .map(|e| ir_expr_to_bb(ctx, curr, continuation, e))
                 .collect();
-            ctx.push(
-                *curr,
-                bb::Instruction::StaticCall {
-                    class: class_id.0 as u32,
-                    method: method_id.0 as u32,
-                    args,
-                },
-            );
-            if ctx.method_returns_void(method_id.0 as u32) {
+            let dst = if ctx.method_returns_void(method_id.0) {
                 bb::Value::Unit
             } else {
                 ctx.new_value()
-            }
+            };
+            ctx.push(
+                *curr,
+                bb::Instruction::StaticCall {
+                    dst: dst.clone(),
+                    class: class_id.0,
+                    method: method_id.0,
+                    args,
+                },
+            );
+            dst
         }
         ir::Expr::Instantiate(class_id, exprs) => {
             let args = exprs
                 .iter()
                 .map(|e| ir_expr_to_bb(ctx, curr, continuation, e))
                 .collect();
+            let dst = ctx.new_value();
             ctx.push(
                 *curr,
                 bb::Instruction::Instantiate {
-                    class: class_id.0 as u32,
+                    dst: dst.clone(),
+                    class: class_id.0,
                     args,
                 },
             );
-            ctx.new_value()
+            dst
         }
     };
 
@@ -233,4 +273,77 @@ fn ir_expr_to_bb(
     }
 
     ret
+}
+
+fn method_leafs(method: &bb::Method) -> Vec<&bb::Block> {
+    fn find_leafs<'a>(
+        curr: &'a bb::Block,
+        blocks: &'a [bb::Block],
+        producer: &mut Vec<&'a bb::Block>,
+    ) {
+        let mut to_jump = std::collections::VecDeque::from([curr]);
+
+        while let Some(curr) = to_jump.pop_front() {
+            match &curr.termination {
+                bb::Termination::Jump(block_id) => {
+                    to_jump.push_back(&blocks[block_id.0]);
+                }
+                bb::Termination::Branch(_, blk1, blk2) => {
+                    to_jump.push_back(&blocks[blk1.0]);
+                    to_jump.push_back(&blocks[blk2.0])
+                }
+                bb::Termination::ReturnVoid | bb::Termination::Return(..) => producer.push(curr),
+            }
+        }
+    }
+
+    let entry = &method.blocks[method.main_block.0];
+    let mut blocks = vec![];
+
+    find_leafs(entry, &method.blocks, &mut blocks);
+
+    blocks
+}
+
+// tail call should also work when calling
+fn is_block_tail_call(method: &bb::Method, block: &bb::Block) -> bool {
+    let last = block.instructions.last().unwrap();
+
+    let ret = match &block.termination {
+        bb::Termination::Jump(..) | bb::Termination::Branch(..) => {
+            return false;
+        }
+        bb::Termination::ReturnVoid => None,
+        bb::Termination::Return(ret) => Some(ret),
+    };
+
+    match last {
+        bb::Instruction::StaticCall {
+            dst,
+            class: class_ref,
+            method: method_ref,
+            args: _,
+        } => match (dst, ret) {
+            (bb::Value::Unit, None) => {
+                *class_ref == method.receiver.0 && *method_ref == method.id.0
+            }
+            (dst, Some(ret)) => {
+                *class_ref == method.receiver.0 && *method_ref == method.id.0 && ret == dst
+            }
+            (_, None) => unreachable!(),
+        },
+
+        bb::Instruction::InstanceCall {
+            dst,
+            method: method_ref,
+            recv: _,
+            args,
+        } => match (dst, ret) {
+            (bb::Value::Unit, None) => *method_ref == method.receiver.0,
+            (dst, Some(ret)) => *method_ref == method.receiver.0 && dst == ret,
+            (_, None) => unreachable!(),
+        },
+
+        _ => false,
+    }
 }

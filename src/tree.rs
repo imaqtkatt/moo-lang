@@ -7,7 +7,6 @@ pub mod ast {
         Field(String),
         Constant(Constant),
         SelfRef,
-        // LetIn(String, Box<Expression>, Box<Expression>),
         IfThenElse(Box<Expression>, Box<Expression>, Box<Expression>),
         IfLetThenElse(
             Box<Expression>,
@@ -206,14 +205,13 @@ pub mod ir {
         IfNotNull(Expression, Expression, Expression),
         Seq(Expression, Expression),
 
-        FieldGet(Expression, FieldId, usize),
-        FieldSet(Expression, FieldId, usize, Expression),
+        FieldGet(Expression, FieldId, u32),
+        FieldSet(Expression, FieldId, u32, Expression),
 
         InstanceCall(Expression, MethodId, Vec<Expression>),
         ClassCall(ClassId, MethodId, Vec<Expression>),
 
         Instantiate(ClassId, Vec<Expression>),
-        // NotNull(Expression),
     }
 
     pub type Expression = Rc<Expr>;
@@ -227,16 +225,16 @@ pub mod ir {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct Local(pub usize);
+    pub struct Local(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct FieldId(pub usize);
+    pub struct FieldId(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct MethodId(pub usize);
+    pub struct MethodId(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct ClassId(pub usize);
+    pub struct ClassId(pub u32);
 
     #[derive(Clone, Debug)]
     pub struct Program {
@@ -284,7 +282,7 @@ pub mod ir {
     #[derive(Clone, Debug)]
     pub struct Field {
         pub id: FieldId,
-        pub offset: usize,
+        pub offset: u32,
         pub name: String,
         pub ty: sema::TypeId,
     }
@@ -311,26 +309,38 @@ pub mod bb {
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Value {
         Unit,
-        SelfRef,
         Phi(Box<Value>, Box<Value>),
-        Value(u32),
+        Ref(u32),
     }
 
-    #[derive(Clone, Debug)]
-    pub enum Instruction {
+    #[derive(Clone, Copy, Debug)]
+    pub enum Constant {
         Null,
         Int(i32),
         String(u32),
         SelfRef,
-        Load(Local),
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum Instruction {
+        Constant {
+            dst: Value,
+            src: Constant,
+        },
+        Load {
+            dst: Value,
+            local: Local,
+        },
         Store {
             local: Local,
             src: Value,
         },
         IsNull {
-            val: Value,
+            dst: Value,
+            src: Value,
         },
         FieldGet {
+            dst: Value,
             recv: Value,
             offset: u32,
         },
@@ -340,16 +350,19 @@ pub mod bb {
             offset: u32,
         },
         InstanceCall {
+            dst: Value,
             method: u32,
             recv: Value,
             args: Vec<Value>,
         },
         StaticCall {
+            dst: Value,
             class: u32,
             method: u32,
             args: Vec<Value>,
         },
         Instantiate {
+            dst: Value,
             class: u32,
             args: Vec<Value>,
         },
@@ -370,7 +383,7 @@ pub mod bb {
             Self {
                 id: block_id,
                 instructions: Vec::new(),
-                termination: Termination::Return,
+                termination: Termination::ReturnVoid,
             }
         }
 
@@ -387,14 +400,15 @@ pub mod bb {
     pub enum Termination {
         Jump(BlockId),
         Branch(Value, BlockId, BlockId),
-        Return,
+        ReturnVoid,
+        Return(Value),
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct MethodId(pub usize);
+    pub struct MethodId(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct ClassId(pub usize);
+    pub struct ClassId(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum MethodType {

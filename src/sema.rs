@@ -34,9 +34,11 @@ pub enum AnalysisError {
     UnboundClass(String),
     MissingDeclaration(Selector),
     ExpectedClass,
-    ExpectedNullable,
+    ExpectedNullable { got: Type },
     ExpectedVariable,
     ExpectedFieldVariable,
+    ExpectedLValue,
+    ExpectedRValue,
     ConstructorInitError,
     FieldInitError,
     TypeError { got: Type, expected: Type },
@@ -47,25 +49,29 @@ impl std::fmt::Display for AnalysisError {
         match self {
             AnalysisError::UnboundVariable(name) => write!(f, "Unbound Variable: {name}"),
             AnalysisError::UnboundInstanceMethod(selector) => {
-                write!(f, "Unbound Instance Method: {selector}")
+                write!(f, "Unbound instance method: {selector}")
             }
             AnalysisError::UnboundClassMethod(selector) => {
-                write!(f, "Unbound Class Method: {selector}")
+                write!(f, "Unbound class method: {selector}")
             }
             AnalysisError::UnboundClass(name) => {
-                write!(f, "Unbound Class: {name}")
+                write!(f, "Unbound class: {name}")
             }
             AnalysisError::MissingDeclaration(selector) => {
-                write!(f, "Missing Declaration: {selector}")
+                write!(f, "Missing declaration: {selector}")
             }
             AnalysisError::ExpectedClass => write!(f, "Expected Class"),
-            AnalysisError::ExpectedNullable => write!(f, "Expected Nullable"),
-            AnalysisError::ExpectedVariable => write!(f, "Expected Variable"),
-            AnalysisError::ExpectedFieldVariable => write!(f, "Expected Field Variable"),
-            AnalysisError::ConstructorInitError => write!(f, "Constructor Init Error"),
-            AnalysisError::FieldInitError => write!(f, "Field Init Error"),
+            AnalysisError::ExpectedNullable { got } => {
+                write!(f, "Expected a nullable type but got: {:?}", got)
+            }
+            AnalysisError::ExpectedVariable => write!(f, "Expected a variable"),
+            AnalysisError::ExpectedFieldVariable => write!(f, "Expected a field variable"),
+            AnalysisError::ExpectedLValue => write!(f, "Expected a left value"),
+            AnalysisError::ExpectedRValue => write!(f, "Expected a right value"),
+            AnalysisError::ConstructorInitError => write!(f, "Constructor initialization error"),
+            AnalysisError::FieldInitError => write!(f, "Field initialization error"),
             AnalysisError::TypeError { got, expected } => {
-                write!(f, "Type Error expected: {:?}, got: {:?}", expected, got)
+                write!(f, "Type error - expected: {:?}, got: {:?}", expected, got)
             }
         }
     }
@@ -110,14 +116,13 @@ enum Bind {
     Local,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct TypeId(usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId(u32);
 
 #[derive(Debug, Default)]
 pub struct TypeContext {
-    next_id: usize,
     types: Vec<Type>,
-    nullables: BTreeMap<TypeId, TypeId>,
+    type_cache: std::collections::HashMap<Type, TypeId>,
 }
 
 const NULL_TYPE: TypeId = TypeId(0);
@@ -125,6 +130,12 @@ pub const VOID_TYPE: TypeId = TypeId(1);
 const INT_TYPE: TypeId = TypeId(2);
 const BOOL_TYPE: TypeId = TypeId(3);
 const STR_TYPE: TypeId = TypeId(4);
+
+impl TypeId {
+    pub fn is_void(self) -> bool {
+        self == VOID_TYPE
+    }
+}
 
 impl TypeContext {
     pub fn new() -> Self {
@@ -138,46 +149,47 @@ impl TypeContext {
     }
 
     pub fn put(&mut self, t: Type) -> TypeId {
-        let id = self.next_id;
-        let type_id = TypeId(id);
-        self.next_id += 1;
-
-        self.types.push(t);
-
-        type_id
-    }
-
-    pub fn put_nullable(&mut self, t: TypeId) -> TypeId {
-        if let Some(&nullable) = self.nullables.get(&t) {
-            return nullable;
+        if let Type::TypeVar(..) = t {
+            let id = self.types.len() as u32;
+            let type_id = TypeId(id);
+            self.types.push(t);
+            return type_id;
         }
 
-        let nullable = self.put(Type::Nullable(t));
-        self.nullables.insert(t, nullable);
-        nullable
+        let entry = self.type_cache.entry(t.clone());
+        match entry {
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                let id = self.types.len() as u32;
+                let type_id = TypeId(id);
+                self.types.push(t);
+                *vacant.insert(type_id)
+            }
+            std::collections::hash_map::Entry::Occupied(occupied) => *occupied.get(),
+        }
     }
 
     pub fn get(&self, TypeId(id): TypeId) -> &Type {
-        &self.types[id]
+        &self.types[id as usize]
     }
 }
 
 // TODO: implement pretty print for Type
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
     Void,
     Int,
     Bool,
     Str,
     Class(ClassType, Vec<TypeId>),
+    // ClassInstantiated(ClassType, Vec<TypeId>),
     Nullable(TypeId),
     TypeVar(TypeVar),
 
     Null,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct TypeVar(usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeVar(u32);
 
 impl Type {
     fn subtype(type_context: &TypeContext, a: &Type, b: &Type) -> bool {
@@ -213,26 +225,13 @@ impl Type {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClassType(u32);
 
 pub trait Analyze {
     type Output;
 
     fn analyze(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError>;
-}
-
-pub trait Declare {
-    type Output;
-
-    fn declare(&self, ctx: Context) -> Result<(Self::Output, Context), AnalysisError>;
-}
-
-pub trait Define {
-    type Output;
-
-    fn define(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError>;
 }
 
 impl Context {
@@ -336,8 +335,6 @@ impl Context {
             .type_context
             .put(Type::Class(class.class_type, args.clone()));
 
-        // use std::collections::btree_map::Entry;
-
         let class_instance = ClassInstance {
             class_type: class.class_type,
             type_id,
@@ -353,7 +350,7 @@ impl Context {
 
     fn instantiate(&mut self, a: TypeId, args: &[TypeId]) -> TypeId {
         match self.type_context.get(a).clone() {
-            Type::TypeVar(TypeVar(id)) => args[id],
+            Type::TypeVar(TypeVar(id)) => args[id as usize],
             Type::Class(class_type, generics) => {
                 let new_generics = generics
                     .into_iter()
@@ -371,8 +368,7 @@ impl Context {
             }
             Type::Nullable(nullable) => {
                 let new_nullable = self.instantiate(nullable, args);
-                self.type_context.put_nullable(new_nullable)
-                // self.type_context.put(Type::Nullable(new_nullable))
+                self.type_context.put(Type::Nullable(new_nullable))
             }
             Type::Void | Type::Int | Type::Bool | Type::Str | Type::Null => a,
         }
@@ -380,7 +376,7 @@ impl Context {
 
     fn check_type(&self, a: TypeId, b: TypeId) -> Result<(), AnalysisError> {
         if a == b {
-            return Ok(());
+            Ok(())?
         }
 
         let a = self.type_context.get(a);
@@ -407,6 +403,16 @@ impl Context {
 //         }
 //     }
 // }
+
+fn check_expression(
+    ctx: &mut Context,
+    e: tree::ast::Expression,
+    t: TypeId,
+) -> Result<tree::typed::Typed<tree::typed::Expression>, AnalysisError> {
+    let synthesis = e.analyze(ctx)?;
+    ctx.check_type(synthesis.r#type, t)?;
+    Ok(synthesis)
+}
 
 impl Analyze for tree::ast::Expression {
     type Output = tree::typed::Typed<tree::typed::Expression>;
@@ -447,21 +453,8 @@ impl Analyze for tree::ast::Expression {
                 tree::typed::Expression::SelfRef,
                 ctx.locals["self"].1,
             )),
-            // tree::ast::Expression::LetIn(bind, value, next) => {
-            //     let value = r_value(*value)?;
-            //     let value = value.analyze(ctx)?;
-
-            //     let next =
-            //         ctx.scope(&bind, (Bind::Local, value.r#type), |ctx| next.analyze(ctx))?;
-            //     let next_t = next.r#type;
-
-            //     let let_in = tree::typed::Expression::LetIn(bind, value, next);
-
-            //     Ok(Self::Output::new(let_in, next_t))
-            // }
             tree::ast::Expression::IfThenElse(condition, consequence, alternative) => {
-                let condition = condition.analyze(ctx)?;
-                ctx.check_type(condition.r#type, BOOL_TYPE)?;
+                let condition = check_expression(ctx, *condition, BOOL_TYPE)?;
 
                 let consequence = consequence.analyze(ctx)?;
                 let alternative = alternative.analyze(ctx)?;
@@ -475,17 +468,9 @@ impl Analyze for tree::ast::Expression {
                 Ok(Self::Output::new(if_then_else, branch_type))
             }
             tree::ast::Expression::IfLetThenElse(nullable, refined, consequence, alternative) => {
-                fn refine_inner(current: &Type, current_type_id: TypeId) -> TypeId {
-                    if let &Type::Nullable(inner_type_id) = current {
-                        inner_type_id
-                    } else {
-                        current_type_id
-                    }
-                }
-
                 if let tree::ast::Expression::Variable(name) = *nullable {
                     let (bind, t) = ctx.lookup_local(&name)?;
-                    let inner = refine_inner(ctx.type_context.get(t), t);
+                    let inner = nullable_type(ctx.type_context.get(t))?;
 
                     if refined.is_some() {
                         todo!("alias on variable")
@@ -520,8 +505,7 @@ impl Analyze for tree::ast::Expression {
                 } else {
                     let nullable = r_value(*nullable)?;
                     let nullable = nullable.analyze(ctx)?;
-                    let inner =
-                        refine_inner(ctx.type_context.get(nullable.r#type), nullable.r#type);
+                    let inner = nullable_type(ctx.type_context.get(nullable.r#type))?;
 
                     let consequence = if let Some(name) = &refined {
                         ctx.scope(name, (Bind::Local, inner), |ctx| consequence.analyze(ctx))?
@@ -545,8 +529,7 @@ impl Analyze for tree::ast::Expression {
                 }
             }
             tree::ast::Expression::Seq(a, b) => {
-                let a = a.analyze(ctx)?;
-                ctx.check_type(a.r#type, VOID_TYPE)?;
+                let a = check_expression(ctx, *a, VOID_TYPE)?;
 
                 let b = b.analyze(ctx)?;
                 let seq_type = b.r#type;
@@ -641,16 +624,11 @@ impl Analyze for tree::ast::Expression {
             }
             tree::ast::Expression::Assignment(field, new_value) => match l_value(*field)? {
                 tree::ast::Expression::Field(name) => {
-                    // let tree::ast::Expression::Field(name) = l_value(*field)? else {
-                    //     unreachable!()
-                    // };
-
                     let Ok((Bind::Field, t)) = ctx.lookup_local(&name) else {
                         Err(AnalysisError::ExpectedFieldVariable)?
                     };
 
-                    let new_value = new_value.analyze(ctx)?;
-                    ctx.check_type(new_value.r#type, t)?;
+                    let new_value = check_expression(ctx, *new_value, t)?;
 
                     let field_set = tree::typed::Expression::Store(name, new_value);
 
@@ -742,7 +720,7 @@ impl Analyze for tree::ast::Expression {
 
                 if constructor.len() != field_init.len() {
                     println!(
-                        "{:?} - {constructor:?} and {field_init:?}",
+                        "CERR = {:?} - {constructor:?} and {field_init:?}",
                         class.class_type
                     );
                     Err(AnalysisError::ConstructorInitError)?
@@ -767,19 +745,13 @@ impl Analyze for tree::ast::Expression {
 fn l_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, AnalysisError> {
     match &tree {
         tree::ast::Expression::Field(_) | tree::ast::Expression::Variable(_) => Ok(tree),
-        _ => Err(todo!()),
+        _ => Err(AnalysisError::ExpectedLValue),
     }
-
-    // if let tree::ast::Expression::Field(_) = &tree {
-    //     Ok(tree)
-    // } else {
-    //     Err(AnalysisError::ExpectedVariable)
-    // }
 }
 
 fn r_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, AnalysisError> {
     match &tree {
-        tree::ast::Expression::Assignment(..) => todo!("error"),
+        tree::ast::Expression::Assignment(..) => Err(AnalysisError::ExpectedLValue),
         tree::ast::Expression::Variable(..)
         | tree::ast::Expression::Field(..)
         | tree::ast::Expression::Constant(..)
@@ -803,13 +775,13 @@ fn class_type(a: &Type) -> Result<(ClassType, Vec<TypeId>), AnalysisError> {
     }
 }
 
-// fn nullable_type(t: &Type) -> Result<TypeId, AnalysisError> {
-//     if let Type::Nullable(inner) = t {
-//         Ok(*inner)
-//     } else {
-//         Err(AnalysisError::ExpectedNullable)
-//     }
-// }
+fn nullable_type(t: &Type) -> Result<TypeId, AnalysisError> {
+    if let Type::Nullable(inner) = t {
+        Ok(*inner)
+    } else {
+        Err(AnalysisError::ExpectedNullable { got: t.clone() })
+    }
+}
 
 impl Analyze for Option<tree::ast::Type> {
     type Output = TypeId;
@@ -850,8 +822,7 @@ impl Analyze for tree::ast::Type {
             }
             tree::ast::Type::Nullable(inner) => {
                 let inner = inner.analyze(ctx)?;
-                ctx.type_context.put_nullable(inner)
-                // ctx.type_context.put(Type::Nullable(inner))
+                ctx.type_context.put(Type::Nullable(inner))
             }
         };
         Ok(analyzed)
@@ -881,7 +852,7 @@ fn define_class(
 
     {
         // println!("{:?}", this_class.generics);
-        for (id, name) in this_class.generics.iter().enumerate() {
+        for (id, name) in (0u32..).zip(this_class.generics.iter()) {
             let t = ctx.type_context.put(Type::TypeVar(TypeVar(id)));
             this_class.type_vars.push(t);
             ctx.bind_type_variable(name, t);

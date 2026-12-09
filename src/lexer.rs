@@ -28,7 +28,6 @@ pub enum TokenType {
     TypeInt,
     TypeBool,
     TypeStr,
-    TypeVoid,
 
     Class,
     New,
@@ -48,7 +47,6 @@ pub enum TokenType {
 pub struct Token {
     pub token_type: TokenType,
     pub start: usize,
-    pub end: usize,
 }
 
 pub struct Lexer<'a> {
@@ -78,6 +76,10 @@ impl<'a> Lexer<'a> {
             source,
             peekable: source.chars().peekable(),
         }
+    }
+
+    pub fn source(&self) -> &str {
+        self.source
     }
 
     fn next_char(&mut self) -> Option<char> {
@@ -146,7 +148,6 @@ impl<'a> Lexer<'a> {
         Token {
             token_type,
             start: self.start,
-            end: self.index,
         }
     }
 
@@ -154,7 +155,6 @@ impl<'a> Lexer<'a> {
         Token {
             token_type: TokenType::Keyword,
             start: self.start,
-            end: self.index - 1,
         }
     }
 
@@ -175,12 +175,10 @@ impl<'a> Lexer<'a> {
         Token {
             token_type: TokenType::String,
             start: self.start,
-            end: self.index - 1,
         }
     }
 
     pub fn next_token(&mut self) -> Token {
-        // self.skip_whitespaces();
         self.skip();
         self.save();
 
@@ -206,8 +204,6 @@ impl<'a> Lexer<'a> {
             '-' => todo!(),
             c if c.is_ascii_digit() => {
                 self.skip_while(char::is_ascii_digit);
-
-                // let lexeme = String::from(&self.source[self.start..self.index]);
                 TokenType::Number
             }
             c if c.is_ascii_alphanumeric() => {
@@ -219,7 +215,7 @@ impl<'a> Lexer<'a> {
                     self.ident(lexeme)
                 }
             }
-            _else => TokenType::Error,
+            _ => TokenType::Error,
         };
 
         self.token(token_type)
@@ -243,15 +239,80 @@ impl<'a> Lexer<'a> {
             "int" => TokenType::TypeInt,
             "bool" => TokenType::TypeBool,
             "str" => TokenType::TypeStr,
-            "void" => TokenType::TypeVoid,
             _ => TokenType::Ident,
         }
     }
 }
 
 impl Token {
+    pub fn token_end(&self, source: &str) -> usize {
+        match self.token_type {
+            TokenType::LParens
+            | TokenType::RParens
+            | TokenType::LBracket
+            | TokenType::RBracket
+            | TokenType::At
+            | TokenType::Comma
+            | TokenType::Semicolon
+            | TokenType::Ampersand
+            | TokenType::Equal
+            | TokenType::QuestionMark => self.start + 1,
+
+            TokenType::FatArrow | TokenType::If | TokenType::As | TokenType::In => self.start + 2,
+
+            TokenType::Let
+            | TokenType::Def
+            | TokenType::TypeInt
+            | TokenType::TypeStr
+            | TokenType::New => self.start + 3,
+
+            TokenType::Then
+            | TokenType::Else
+            | TokenType::True
+            | TokenType::SelfRef
+            | TokenType::TypeBool
+            | TokenType::Null => self.start + 4,
+
+            TokenType::False | TokenType::Class => self.start + 5,
+
+            TokenType::Keyword => {
+                // Skip ':'
+                let idx = &source[self.start..].find(':').unwrap();
+                self.start + idx
+            }
+            TokenType::Ident => {
+                let idx = &source[self.start..].find(|c: char| !is_ident(&c)).unwrap();
+                self.start + idx
+            }
+            TokenType::Number => {
+                let idx = &source[self.start..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap();
+                self.start + idx
+            }
+            TokenType::String => {
+                let idx = &source[self.start..].find('\'').unwrap();
+                self.start + idx
+            }
+            TokenType::Error => {
+                if let Some(idx) = &source[self.start..].find(' ') {
+                    self.start + idx
+                } else {
+                    self.start + 1
+                }
+            }
+
+            TokenType::Eof => self.start,
+        }
+    }
+
     pub fn lexeme<'a>(&self, source: &'a str) -> &'a str {
-        &source[self.start..self.end]
+        let end = self.token_end(source);
+        &source[self.start..end]
+    }
+
+    pub fn line_col(&self, source: &str) -> (usize, usize) {
+        todo!()
     }
 }
 

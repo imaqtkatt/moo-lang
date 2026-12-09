@@ -33,7 +33,7 @@ pub struct Context {
 
 impl Context {
     fn add_local(&mut self, name: &str) -> ir::Local {
-        let next_id = self.next_local;
+        let next_id = self.next_local as u32;
         self.next_local += 1;
 
         let local = ir::Local(next_id);
@@ -57,7 +57,7 @@ impl Context {
     }
 
     fn next_class_id(&mut self, class_name: &str) -> ir::ClassId {
-        let next_id = self.class_id.len();
+        let next_id = self.class_id.len() as u32;
         let class_id = ir::ClassId(next_id);
         if self.class_id.insert(class_name.into(), class_id).is_some() {
             panic!("redefinition of {class_name}");
@@ -66,7 +66,7 @@ impl Context {
     }
 
     fn next_method_id(&mut self, selector: (ir::ClassId, Selector)) -> ir::MethodId {
-        let next_id = self.method_id.len();
+        let next_id = self.method_id.len() as u32;
         let method_id = ir::MethodId(next_id);
         if self.method_id.insert(selector, method_id).is_some() {
             panic!("redefinition of method ..");
@@ -75,7 +75,7 @@ impl Context {
     }
 
     fn next_field_id(&mut self, field: (ir::ClassId, String)) -> ir::FieldId {
-        let next_id = self.field_id.len();
+        let next_id = self.field_id.len() as u32;
         let field_id = ir::FieldId(next_id);
         if self.field_id.insert(field, field_id).is_some() {
             panic!("redefinition of field ..");
@@ -93,7 +93,8 @@ impl Context {
         self.class_type_to_id.insert(class.class_type, class_id);
 
         let mut fields = vec![];
-        for (offset, (name, ty)) in class.fields.into_iter().enumerate() {
+
+        for (offset, (name, ty)) in (0u32..).zip(class.fields) {
             let field_id = self.next_field_id((class_id, name.clone()));
 
             let field = ir::Field {

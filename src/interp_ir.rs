@@ -17,7 +17,7 @@ impl Value {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
             Value::Instance(instance) => {
-                let class = &env.classes[instance.class.0];
+                let class = &env.classes[instance.class.0 as usize];
                 write!(f, "{}", class.name)?;
 
                 let fields = instance.fields.borrow();
@@ -97,22 +97,22 @@ impl Env {
         self.frames[curr_frame].self_reg.clone()
     }
 
-    fn get_local(&self, ir::Local(idx): ir::Local) -> Value {
+    fn get_local(&self, &ir::Local(idx): &ir::Local) -> Value {
         let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].locals[idx].clone()
+        self.frames[curr_frame].locals[idx as usize].clone()
     }
 
-    fn put_local(&mut self, ir::Local(idx): &ir::Local, value: Value) {
+    fn put_local(&mut self, &ir::Local(idx): &ir::Local, value: Value) {
         let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].locals[*idx] = value;
+        self.frames[curr_frame].locals[idx as usize] = value;
     }
 
-    fn lookup_method(&self, ir::MethodId(idx): &ir::MethodId) -> ir::Method {
-        self.methods[*idx].clone()
+    fn lookup_method(&self, &ir::MethodId(idx): &ir::MethodId) -> ir::Method {
+        self.methods[idx as usize].clone()
     }
 
     fn lookup_class(&self, ir::ClassId(idx): &ir::ClassId) -> &ir::Class {
-        &self.classes[*idx]
+        &self.classes[*idx as usize]
     }
 }
 
@@ -127,7 +127,7 @@ fn eval_ir_constant(constant: &ir::Constant) -> Value {
 
 fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
     match e {
-        ir::Expr::Variable(local) => env.get_local(*local),
+        ir::Expr::Variable(local) => env.get_local(local),
         ir::Expr::Constant(constant) => eval_ir_constant(constant),
         ir::Expr::SelfRef => env.self_reg(),
         ir::Expr::Let(local, value) => {
@@ -153,7 +153,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
                 unreachable!()
             };
             let fields = instance.fields.borrow();
-            fields[*offset].clone()
+            fields[*offset as usize].clone()
         }
         ir::Expr::FieldSet(_receiver, _field_id, offset, value) => {
             let value = eval_ir_expr(env, value);
@@ -161,7 +161,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
                 unreachable!()
             };
             let mut fields = instance.fields.borrow_mut();
-            fields[*offset] = value;
+            fields[*offset as usize] = value;
             Value::Null
         }
         ir::Expr::InstanceCall(receiver, method_id, arguments) => {

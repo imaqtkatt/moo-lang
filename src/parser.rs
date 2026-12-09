@@ -39,7 +39,6 @@ pub enum ParseError {
         expected: crate::lexer::TokenType,
         got: Token,
     },
-
     ExpectedCall,
     ExpectedTopLevel,
     ExpectedIdent,
@@ -88,7 +87,8 @@ impl<'a> Parser<'a> {
     }
 
     fn error<A>(&mut self, e: ParseError) -> ParseResult<A> {
-        self.diagnostics.position = (self.current.start, self.current.end);
+        let source = self.lexer.source();
+        self.diagnostics.position = (self.current.start, self.current.token_end(source));
         Err((e, self.diagnostics))
     }
 
@@ -130,12 +130,11 @@ impl<'a> Parser<'a> {
 
     fn parse_ident(&mut self) -> ParseResult<String> {
         let token = self.eat();
-        match token.token_type {
-            TokenType::Ident => {
-                let lexeme = self.lexer.lexeme(token);
-                Ok(String::from(lexeme))
-            }
-            _ => self.error(ParseError::ExpectedIdent),
+        if let TokenType::Ident = token.token_type {
+            let lexeme = self.lexer.lexeme(token);
+            Ok(String::from(lexeme))
+        } else {
+            self.error(ParseError::ExpectedIdent)
         }
     }
 
@@ -182,12 +181,13 @@ impl<'a> Parser<'a> {
 
     fn parse_expression(&mut self) -> ParseResult<ast::Expression> {
         // TODO: review this
-        match self.peek() {
-            // TokenType::Let => self.parse_let_in(),
-            // TokenType::New => self.parse_new(),
-            // TokenType::If => self.parse_if(),
-            _ => self.parse_infix(Precedence::Lowest),
-        }
+        // match self.peek() {
+        // TokenType::Let => self.parse_let_in(),
+        // TokenType::New => self.parse_new(),
+        // TokenType::If => self.parse_if(),
+        // _ => self.parse_infix(Precedence::Lowest),
+        // }
+        self.parse_infix(Precedence::Lowest)
     }
 
     fn parse_new(&mut self) -> ParseResult<ast::Expression> {
@@ -289,30 +289,34 @@ impl<'a> Parser<'a> {
             TokenType::Null => Precedence::End,
             TokenType::SelfRef => Precedence::End,
             //
-            TokenType::At => Precedence::End,
             TokenType::Ident => Precedence::UnaryCall,
             TokenType::Keyword => Precedence::KeywordCall,
-            TokenType::LParens => Precedence::UnaryCall,
+            // TokenType::LParens => Precedence::UnaryCall,
+            TokenType::LParens => Precedence::End,
             //
-            TokenType::RParens => Precedence::End,
-            TokenType::LBracket | TokenType::RBracket => Precedence::End,
+            TokenType::RParens | TokenType::LBracket | TokenType::RBracket => Precedence::End,
             TokenType::Comma => Precedence::Cascade,
             TokenType::Semicolon => Precedence::Seq,
             TokenType::Ampersand => Precedence::Pipe,
             TokenType::Equal => Precedence::Assign,
-            TokenType::FatArrow => Precedence::End,
-            TokenType::QuestionMark => Precedence::End,
-            TokenType::TypeInt => Precedence::End,
-            TokenType::TypeBool => Precedence::End,
-            TokenType::TypeStr => Precedence::End,
-            TokenType::TypeVoid => Precedence::End,
-            TokenType::Class => Precedence::End,
-            TokenType::New => Precedence::End,
-            TokenType::If | TokenType::Then | TokenType::Else => Precedence::End,
-            TokenType::Let | TokenType::As | TokenType::In => Precedence::End,
-            TokenType::Def => Precedence::End,
-            TokenType::Error => Precedence::End,
-            TokenType::Eof => Precedence::End,
+            TokenType::FatArrow
+            | TokenType::QuestionMark
+            | TokenType::TypeInt
+            | TokenType::TypeBool
+            | TokenType::TypeStr => Precedence::End,
+
+            TokenType::At
+            | TokenType::Class
+            | TokenType::New
+            | TokenType::If
+            | TokenType::Then
+            | TokenType::Else
+            | TokenType::Let
+            | TokenType::As
+            | TokenType::In
+            | TokenType::Def
+            | TokenType::Error
+            | TokenType::Eof => Precedence::End,
         }
     }
 
@@ -366,13 +370,13 @@ impl<'a> Parser<'a> {
         loop {
             self.expect(TokenType::Ampersand)?;
 
-            match self.parse_call(receiver)? {
-                ast::Expression::Call(new_receiver, selector, arguments) => {
-                    messages.push((selector, arguments));
-                    receiver = *new_receiver;
-                }
-                _ => unreachable!(),
-            }
+            let ast::Expression::Call(new_receiver, selector, arguments) =
+                self.parse_call(receiver)?
+            else {
+                unreachable!();
+            };
+            messages.push((selector, arguments));
+            receiver = *new_receiver;
 
             if !self.is(TokenType::Ampersand) {
                 break;
