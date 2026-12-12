@@ -3,6 +3,7 @@ use std::io::Read;
 mod basic_blocks;
 mod builtins;
 mod interp_ir;
+mod ir_to_js;
 mod lexer;
 mod lowering;
 mod parser;
@@ -54,6 +55,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let (program, tc) = lowering::lower_program(program, ctx.type_context);
     println!("{tc:?}");
+
+    let js_output = ir_to_js::ir_program_to_js(program.clone()).unwrap();
+    println!("=== js output ===");
+    println!("{js_output}");
+    println!("=================");
 
     let value = interp_ir::eval_ir_program(program);
     println!("{value:?}");
