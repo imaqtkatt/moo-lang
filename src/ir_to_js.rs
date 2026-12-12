@@ -12,6 +12,14 @@ pub fn ir_program_to_js(program: ir::Program) -> std::io::Result<String> {
         ir_method_to_js(&mut w, &program, method)?;
     }
 
+    if let Some(entrypoint) = program.entrypoint {
+        use std::io::Write;
+        let method = &program.methods[entrypoint.0 as usize];
+        let selector = &method.selector;
+        let class_name = &program.classes[method.receiver.0 as usize].name;
+        writeln!(&mut w, "{class_name}['{selector}']()")?;
+    }
+
     Ok(String::from_utf8_lossy(w.buffer()).to_string())
 }
 
@@ -142,9 +150,9 @@ fn ir_expr_to_js(
             writeln!(f, "(() => {{")?;
             ir_expr_to_js(f, prog, efct)?;
             while let ir::Expr::Seq(x, y) = &**next {
+                next = y;
                 writeln!(f, ";")?;
                 ir_expr_to_js(f, prog, x)?;
-                next = y;
             }
             writeln!(f, ";")?;
             write!(f, "return ")?;
@@ -163,9 +171,17 @@ fn ir_expr_to_js(
             ir_expr_to_js(f, prog, expr)
         }
         ir::Expr::InstanceCall(receiver, method_id, exprs) => {
-            let selector = &prog.methods[method_id.0 as usize].selector;
+            let method = &prog.methods[method_id.0 as usize];
+            let is_unary = method.parameters.is_empty();
+            let selector = &method.selector;
 
             ir_expr_to_js(f, prog, receiver)?;
+
+            if is_unary {
+                write!(f, "['{selector}']")?;
+                return Ok(());
+            }
+
             write!(f, "['{selector}'](")?;
             for (i, e) in exprs.iter().enumerate() {
                 if i != 0 {

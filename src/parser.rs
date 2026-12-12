@@ -322,7 +322,7 @@ impl<'a> Parser<'a> {
 
     fn parse_assign(&mut self, lhs: ast::Expression) -> ParseResult<ast::Expression> {
         self.expect(TokenType::Equal)?;
-        let rhs = self.parse_infix(Precedence::Assign.left())?;
+        let rhs = self.parse_infix(Precedence::Assign)?;
         Ok(ast::Expression::Assignment(Box::new(lhs), Box::new(rhs)))
     }
 
@@ -355,7 +355,7 @@ impl<'a> Parser<'a> {
 
     fn parse_seq(&mut self, lhs: ast::Expression) -> ParseResult<ast::Expression> {
         self.expect(TokenType::Semicolon)?;
-        let rhs = self.parse_infix(Precedence::Seq.left())?;
+        let rhs = self.parse_infix(Precedence::Seq)?;
         Ok(ast::Expression::Seq(Box::new(lhs), Box::new(rhs)))
     }
 
