@@ -20,13 +20,13 @@ pub struct Context {
     //
     class_type_to_id: BTreeMap<crate::sema::ClassType, ir::ClassId>,
     class_id: BTreeMap<String, ir::ClassId>,
-    classes: BTreeMap<ir::ClassId, ir::Class>,
+    classes: Vec<ir::Class>,
 
     method_id: BTreeMap<(ir::ClassId, Selector), ir::MethodId>,
-    methods: BTreeMap<ir::MethodId, ir::Method>,
+    methods: Vec<ir::Method>,
 
     field_id: BTreeMap<(ir::ClassId, String), ir::FieldId>,
-    fields: BTreeMap<(ir::ClassId, ir::FieldId), ir::Field>,
+    fields: Vec<ir::Field>,
 
     type_context: sema::TypeContext,
 }
@@ -57,8 +57,7 @@ impl Context {
     }
 
     fn next_class_id(&mut self, class_name: &str) -> ir::ClassId {
-        let next_id = self.class_id.len() as u32;
-        let class_id = ir::ClassId(next_id);
+        let class_id = ir::ClassId(self.class_id.len() as u32);
         if self.class_id.insert(class_name.into(), class_id).is_some() {
             panic!("redefinition of {class_name}");
         };
@@ -66,8 +65,7 @@ impl Context {
     }
 
     fn next_method_id(&mut self, selector: (ir::ClassId, Selector)) -> ir::MethodId {
-        let next_id = self.method_id.len() as u32;
-        let method_id = ir::MethodId(next_id);
+        let method_id = ir::MethodId(self.method_id.len() as u32);
         if self.method_id.insert(selector, method_id).is_some() {
             panic!("redefinition of method ..");
         }
@@ -75,8 +73,7 @@ impl Context {
     }
 
     fn next_field_id(&mut self, field: (ir::ClassId, String)) -> ir::FieldId {
-        let next_id = self.field_id.len() as u32;
-        let field_id = ir::FieldId(next_id);
+        let field_id = ir::FieldId(self.field_id.len() as u32);
         if self.field_id.insert(field, field_id).is_some() {
             panic!("redefinition of field ..");
         }
@@ -97,16 +94,14 @@ impl Context {
         for (offset, (name, ty)) in (0u32..).zip(class.fields) {
             let field_id = self.next_field_id((class_id, name.clone()));
 
-            let field = ir::Field {
+            let ir_field = ir::Field {
                 id: field_id,
                 offset,
                 name: name.clone(),
                 ty,
             };
             fields.push(field_id);
-
-            self.field_id.insert((class_id, name), field_id);
-            self.fields.insert((class_id, field_id), field);
+            self.fields.push(ir_field);
         }
 
         let ir_class = ir::Class {
@@ -116,7 +111,7 @@ impl Context {
             methods: vec![],
         };
 
-        self.classes.insert(class_id, ir_class);
+        self.classes.push(ir_class);
 
         class_id
     }
@@ -163,13 +158,9 @@ impl Context {
         let foo = crate::basic_blocks::ir_method_to_bb(&self.methods, ir_method.clone());
         println!("{foo:?}");
 
-        self.methods.insert(method_id, ir_method);
+        self.methods.push(ir_method);
 
-        self.classes
-            .get_mut(&class_id)
-            .unwrap()
-            .methods
-            .push(method_id);
+        self.classes[class_id.0 as usize].methods.push(method_id);
 
         method_id
     }
@@ -231,12 +222,7 @@ fn lower_variable(ctx: &mut Context, name: String) -> ir::Expr {
     ir::Expr::Variable(ctx.lookup_local(&name))
 }
 
-fn lower_let(
-    ctx: &mut Context,
-    bind: String,
-    value: typed::Typed<typed::Expression>,
-    // next: typed::Typed<typed::Expression>,
-) -> ir::Expr {
+fn lower_let(ctx: &mut Context, bind: String, value: typed::Typed<typed::Expression>) -> ir::Expr {
     let lowered_value = lower_typed_expr(value, ctx);
     let local = ctx.add_local(&bind);
 
@@ -370,7 +356,7 @@ fn lower_pipe(
 
     for (selector, arguments) in calls {
         let method_id = ctx.method_id[&(curr_class_id, selector)];
-        let method = ctx.methods.get(&method_id).unwrap();
+        let method = &ctx.methods[method_id.0 as usize];
         let method_return_type = method.return_type;
 
         let lowered_arguments = lower_many(arguments, ctx);
@@ -396,7 +382,7 @@ fn lower_pipe(
 fn lower_load(ctx: &mut Context, name: String) -> ir::Expr {
     let class = ctx.current_class.unwrap();
     let field_id = ctx.field_id[&(class, name)];
-    let field_offset = ctx.fields[&(class, field_id)].offset;
+    let field_offset = ctx.fields[field_id.0 as usize].offset;
 
     ir::Expr::FieldGet(
         ir::Expression::new(ir::Expr::SelfRef),
@@ -412,7 +398,7 @@ fn lower_store(
 ) -> ir::Expr {
     let class = ctx.current_class.unwrap();
     let field_id = ctx.field_id[&(class, name)];
-    let field_offset = ctx.fields[&(class, field_id)].offset;
+    let field_offset = ctx.fields[field_id.0 as usize].offset;
 
     let lowered_value = lower_typed_expr(value, ctx);
 
@@ -521,11 +507,8 @@ pub fn lower_program(
         }
     }
 
-    let classes = ctx.classes.into_values().collect();
-    let methods = ctx.methods.into_values().collect();
-    let fields = ctx.fields.into_values().collect();
-
-    (ir::Program::new(classes, methods, fields), ctx.type_context)
+    let ir_program = ir::Program::new(ctx.classes, ctx.methods, ctx.fields);
+    (ir_program, ctx.type_context)
 }
 
 #[cfg(test)]

@@ -73,13 +73,13 @@ impl std::fmt::Debug for Instance {
 }
 
 #[allow(unused)]
-pub struct Env {
+pub struct Env<'env> {
     frames: Vec<Frame>,
 
     //
-    classes: Vec<ir::Class>,
-    methods: Vec<ir::Method>,
-    fields: Vec<ir::Field>,
+    classes: &'env [ir::Class],
+    methods: &'env [ir::Method],
+    fields: &'env [ir::Field],
 }
 
 #[allow(unused)]
@@ -91,7 +91,7 @@ struct Frame {
     locals: Vec<Value>,
 }
 
-impl Env {
+impl Env<'_> {
     fn self_reg(&self) -> Value {
         let curr_frame = self.frames.len() - 1;
         self.frames[curr_frame].self_reg.clone()
@@ -222,12 +222,12 @@ fn method_call(env: &mut Env, method: ir::Method, new_self: Value, arguments: Ve
     result
 }
 
-pub fn eval_ir_program(tree: ir::Program) -> Value {
+pub fn eval_ir_program(tree: &ir::Program) -> Value {
     let env = Env {
         frames: vec![],
-        classes: tree.classes,
-        methods: tree.methods,
-        fields: tree.fields,
+        classes: &tree.classes,
+        methods: &tree.methods,
+        fields: &tree.fields,
     };
 
     // rust programming moment
@@ -265,6 +265,6 @@ mod test {
         let (analyzed, ctx) = crate::sema::analyze_program(program).unwrap();
         let (lowered, _) = crate::lowering::lower_program(analyzed, ctx.type_context);
 
-        println!("{:?}", eval_ir_program(lowered));
+        println!("{:?}", eval_ir_program(&lowered));
     }
 }

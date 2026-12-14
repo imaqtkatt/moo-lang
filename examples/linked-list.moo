@@ -23,7 +23,7 @@ def class LinkedList empty => new LinkedList[T] head: null
 
 let LinkedList add: T => LinkedList[T]
 def LinkedList add: x =>
-  new-head = new Node[T] value: x next: @head;
+  new-head = new Node[T] next: @head value: x;
   new LinkedList[T] head: new-head
 
 let LinkedList pop => LinkedList[T]

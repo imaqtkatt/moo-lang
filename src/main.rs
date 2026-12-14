@@ -56,12 +56,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (program, tc) = lowering::lower_program(program, ctx.type_context);
     println!("{tc:?}");
 
-    let js_output = ir_to_js::ir_program_to_js(program.clone()).unwrap();
+    let js_output = ir_to_js::ir_program_to_js(&program).unwrap();
     println!("=== js output ===");
     println!("{js_output}");
     println!("=================");
 
-    let value = interp_ir::eval_ir_program(program);
+    let value = interp_ir::eval_ir_program(&program);
     println!("{value:?}");
 
     Ok(())

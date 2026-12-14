@@ -7,8 +7,6 @@ use crate::{
 
 #[derive(Debug)]
 pub struct Context {
-    next_class: u32,
-
     pub classes: BTreeMap<String, Class>,
 
     pub instance_methods: BTreeMap<(ClassType, Selector), Method>,
@@ -35,12 +33,13 @@ pub enum AnalysisError {
     MissingDeclaration(Selector),
     ExpectedClass,
     ExpectedNullable { got: Type },
+    AssignmentToVoid,
     ExpectedVariable,
     ExpectedFieldVariable,
     ExpectedLValue,
     ExpectedRValue,
     ConstructorInitError,
-    FieldInitError,
+    FieldInitError { missing: String },
     TypeError { got: Type, expected: Type },
 }
 
@@ -64,12 +63,15 @@ impl std::fmt::Display for AnalysisError {
             AnalysisError::ExpectedNullable { got } => {
                 write!(f, "Expected a nullable type but got: {:?}", got)
             }
+            AnalysisError::AssignmentToVoid => write!(f, "Assignment to a void value"),
             AnalysisError::ExpectedVariable => write!(f, "Expected a variable"),
             AnalysisError::ExpectedFieldVariable => write!(f, "Expected a field variable"),
             AnalysisError::ExpectedLValue => write!(f, "Expected a left value"),
             AnalysisError::ExpectedRValue => write!(f, "Expected a right value"),
             AnalysisError::ConstructorInitError => write!(f, "Constructor initialization error"),
-            AnalysisError::FieldInitError => write!(f, "Field initialization error"),
+            AnalysisError::FieldInitError { missing } => {
+                write!(f, "Field initialization error, missing '{missing}'")
+            }
             AnalysisError::TypeError { got, expected } => {
                 write!(f, "Type error - expected: {:?}, got: {:?}", expected, got)
             }
@@ -189,6 +191,9 @@ pub enum Type {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClassType(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeVar(u32);
 
 impl Type {
@@ -225,9 +230,6 @@ impl Type {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ClassType(u32);
-
 pub trait Analyze {
     type Output;
 
@@ -235,12 +237,6 @@ pub trait Analyze {
 }
 
 impl Context {
-    fn new_class(&mut self) -> ClassType {
-        let current = self.next_class;
-        self.next_class += 1;
-        ClassType(current)
-    }
-
     fn scope<T>(
         &mut self,
         name: &str,
@@ -407,10 +403,10 @@ impl Context {
 fn check_expression(
     ctx: &mut Context,
     e: tree::ast::Expression,
-    t: TypeId,
+    expected: TypeId,
 ) -> Result<tree::typed::Typed<tree::typed::Expression>, AnalysisError> {
     let synthesis = e.analyze(ctx)?;
-    ctx.check_type(synthesis.r#type, t)?;
+    ctx.check_type(synthesis.r#type, expected)?;
     Ok(synthesis)
 }
 
@@ -638,6 +634,10 @@ impl Analyze for tree::ast::Expression {
                     let value = r_value(*new_value)?;
                     let value = value.analyze(ctx)?;
 
+                    if value.r#type.is_void() {
+                        Err(AnalysisError::AssignmentToVoid)?
+                    }
+
                     ctx.bind(&name, (Bind::Local, value.r#type));
                     // ctx.scope(&name, value, scope)
 
@@ -645,7 +645,7 @@ impl Analyze for tree::ast::Expression {
 
                     Ok(Self::Output::new(r#let, VOID_TYPE))
                 }
-                _ => todo!(),
+                _ => unreachable!(),
             },
             tree::ast::Expression::Call(receiver, selector, arguments) => {
                 // if receiver is referencing a class name generate a ClassCall
@@ -703,37 +703,35 @@ impl Analyze for tree::ast::Expression {
             tree::ast::Expression::Instantiate(class_name, types, field_init) => {
                 let analyzed_types = types
                     .into_iter()
-                    .map(|t| t.analyze(ctx))
+                    .map(|t| analyze_type(ctx, t))
                     .collect::<Result<Vec<_>, _>>()?;
                 let class = ctx.instantiate_class(&class_name, analyzed_types.clone())?;
 
-                // println!("expr instantiate = {class:?}");
+                let expected_fields = class.fields;
 
-                // let class = ctx.lookup_class(&class_name)?;
-
-                let constructor = class.fields.clone();
-
-                let field_init = field_init
-                    .into_iter()
-                    .map(|(name, value)| value.analyze(ctx).map(|v| (name, v)))
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                if constructor.len() != field_init.len() {
-                    println!(
-                        "CERR = {:?} - {constructor:?} and {field_init:?}",
-                        class.class_type
-                    );
+                if expected_fields.len() != field_init.len() {
                     Err(AnalysisError::ConstructorInitError)?
                 }
 
-                for ((a, b), (c, d)) in constructor.iter().zip(field_init.iter()) {
-                    if a != c {
-                        Err(AnalysisError::FieldInitError)?
-                    }
-                    ctx.check_type(d.r#type, *b)?;
+                let mut field_init_map =
+                    std::collections::HashMap::<String, tree::ast::Expression>::from_iter(
+                        field_init,
+                    );
+
+                let mut ordered_fields = vec![];
+
+                for (name, t) in expected_fields {
+                    let init = match field_init_map.remove(&name) {
+                        Some(val) => val,
+                        None => Err(AnalysisError::FieldInitError {
+                            missing: name.clone(),
+                        })?,
+                    };
+                    let init = check_expression(ctx, init, t)?;
+                    ordered_fields.push((name, init));
                 }
 
-                let instantiate = tree::typed::Expression::Instantiate(class_name, field_init);
+                let instantiate = tree::typed::Expression::Instantiate(class_name, ordered_fields);
 
                 Ok(Self::Output::new(instantiate, class.type_id))
             }
@@ -783,49 +781,42 @@ fn nullable_type(t: &Type) -> Result<TypeId, AnalysisError> {
     }
 }
 
-impl Analyze for Option<tree::ast::Type> {
-    type Output = TypeId;
-
-    fn analyze(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError> {
-        self.map(|t| t.analyze(ctx))
-            .unwrap_or_else(|| Ok(VOID_TYPE))
-    }
+fn analyze_option_type(
+    ctx: &mut Context,
+    t: Option<tree::ast::Type>,
+) -> Result<TypeId, AnalysisError> {
+    t.map(|inner| analyze_type(ctx, inner))
+        .unwrap_or_else(|| Ok(VOID_TYPE))
 }
 
-impl Analyze for tree::ast::Type {
-    type Output = TypeId;
+fn analyze_type(ctx: &mut Context, t: tree::ast::Type) -> Result<TypeId, AnalysisError> {
+    match t {
+        tree::ast::Type::Int => Ok(INT_TYPE),
+        tree::ast::Type::Bool => Ok(BOOL_TYPE),
+        tree::ast::Type::Str => Ok(STR_TYPE),
+        tree::ast::Type::Named(name, args)
+            if args.is_empty()
+                && let Ok(t) = ctx.lookup_type_variable(&name) =>
+        {
+            Ok(t)
+        }
+        tree::ast::Type::Named(name, args) => {
+            let class = ctx.lookup_class(&name)?;
+            assert!(class.generics.len() == args.len());
 
-    fn analyze(self, ctx: &mut Context) -> Result<Self::Output, AnalysisError> {
-        let analyzed = match self {
-            tree::ast::Type::Int => INT_TYPE,
-            tree::ast::Type::Bool => BOOL_TYPE,
-            tree::ast::Type::Str => STR_TYPE,
-            tree::ast::Type::Named(name, args) => {
-                // let mut scopes = vec![context.classes, context.type_variables];
-                // println!("{:?}", context.type_variables);
-                if let Ok(t) = ctx.lookup_type_variable(&name) {
-                    assert!(args.is_empty());
-                    return Ok(t);
-                }
+            let args = args
+                .into_iter()
+                .map(|a| analyze_type(ctx, a))
+                .collect::<Result<Vec<_>, _>>()?;
 
-                let class = ctx.lookup_class(&name)?;
-                assert!(class.generics.len() == args.len());
+            let instance = ctx.instantiate_class(&name, args.clone())?;
 
-                let args = args
-                    .into_iter()
-                    .map(|a| a.analyze(ctx))
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                let instance = ctx.instantiate_class(&name, args.clone())?;
-
-                instance.type_id
-            }
-            tree::ast::Type::Nullable(inner) => {
-                let inner = inner.analyze(ctx)?;
-                ctx.type_context.put(Type::Nullable(inner))
-            }
-        };
-        Ok(analyzed)
+            Ok(instance.type_id)
+        }
+        tree::ast::Type::Nullable(inner) => {
+            let inner = analyze_type(ctx, *inner)?;
+            Ok(ctx.type_context.put(Type::Nullable(inner)))
+        }
     }
 }
 
@@ -833,11 +824,11 @@ fn declare_class(
     class: &tree::ast::ClassDefinition,
     mut ctx: Context,
 ) -> Result<Context, AnalysisError> {
-    let this = ctx.new_class();
+    let class_type = ClassType(ctx.classes.len() as u32);
 
     ctx.classes.insert(
         class.class_name.clone(),
-        Class::non_defined(this, &class.generics),
+        Class::non_defined(class_type, &class.generics),
     );
 
     Ok(ctx)
@@ -859,7 +850,7 @@ fn define_class(
         }
 
         for (name, t) in class.fields.iter() {
-            let t = t.clone().analyze(ctx)?;
+            let t = analyze_type(ctx, t.clone())?;
             // println!("{name} = {t:?}");
             this_class.fields.push((name.clone(), t))
         }
@@ -902,9 +893,9 @@ fn declare_method(
             .parameters
             .iter()
             .cloned()
-            .map(|t| t.analyze(&mut ctx))
+            .map(|t| analyze_type(&mut ctx, t))
             .collect::<Result<Vec<_>, _>>()?;
-        let return_type = method.body.clone().analyze(&mut ctx)?;
+        let return_type = analyze_option_type(&mut ctx, method.body.clone())?;
 
         ctx.type_variables.clear();
 
@@ -1002,7 +993,6 @@ pub fn analyze_program(
     let decls = tree.0;
 
     let mut ctx = Context {
-        next_class: 0,
         classes: BTreeMap::new(),
 
         instance_methods: BTreeMap::new(),

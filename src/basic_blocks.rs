@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::tree::{bb, ir};
 
 #[derive(Debug)]
@@ -8,12 +6,12 @@ struct Ctx<'ctx> {
     blocks: Vec<bb::Block>,
     registers: Vec<()>,
 
-    methods: &'ctx BTreeMap<ir::MethodId, ir::Method>,
+    methods: &'ctx [ir::Method],
 }
 
 impl Ctx<'_> {
     pub fn method_returns_void(&self, method: u32) -> bool {
-        self.methods[&ir::MethodId(method)].return_type.is_void()
+        self.methods[method as usize].return_type.is_void()
     }
 
     pub fn push(&mut self, block_id: bb::BlockId, instruction: bb::Instruction) {
@@ -43,10 +41,7 @@ impl Ctx<'_> {
     }
 }
 
-pub fn ir_method_to_bb(
-    methods: &BTreeMap<ir::MethodId, ir::Method>,
-    method: ir::Method,
-) -> bb::Method {
+pub fn ir_method_to_bb(methods: &[ir::Method], method: ir::Method) -> bb::Method {
     let mut ctx = Ctx {
         strings: vec![],
         blocks: vec![],
