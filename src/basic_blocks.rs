@@ -175,9 +175,7 @@ fn ir_expr_to_bb(
             bb::Value::Phi(Box::new(cons), Box::new(altr))
         }
         ir::Expr::Seq(expr, expr1) => {
-            let bb::Value::Unit = ir_expr_to_bb(ctx, curr, continuation, expr) else {
-                unreachable!()
-            };
+            ir_expr_to_bb(ctx, curr, continuation, expr);
             ir_expr_to_bb(ctx, curr, continuation, expr1)
         }
         ir::Expr::FieldGet(instance, _, offset) => {

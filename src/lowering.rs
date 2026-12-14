@@ -11,8 +11,7 @@ pub struct Context {
     //
     // mutable fields
     //
-    next_local: usize,
-    locals: BTreeMap<String, Vec<ir::Local>>,
+    scoping: Scoping,
     current_class: Option<ir::ClassId>,
 
     //
@@ -31,12 +30,72 @@ pub struct Context {
     type_context: sema::TypeContext,
 }
 
-impl Context {
-    fn add_local(&mut self, name: &str) -> ir::Local {
-        let next_id = self.next_local as u32;
-        self.next_local += 1;
+#[derive(Debug)]
+struct Scoping {
+    current: u32,
+    scopes: Vec<Scope>,
+}
 
-        let local = ir::Local(next_id);
+#[derive(Debug)]
+struct Scope {
+    next_local: u32,
+    count: u32,
+    parent: Option<u32>,
+    locals: BTreeMap<String, Vec<ir::Local>>,
+}
+
+impl Scoping {
+    fn add_local(&mut self, name: &str) -> ir::Local {
+        self.scopes[self.current as usize].add_local(name)
+    }
+
+    fn lookup_local(&self, name: &str) -> ir::Local {
+        let mut curr = self.current;
+
+        loop {
+            let scope = &self.scopes[curr as usize];
+            if let Some(local) = scope.lookup_local(name) {
+                return local;
+            }
+            if let Some(parent) = scope.parent {
+                curr = parent;
+            } else {
+                unreachable!()
+            }
+        }
+    }
+
+    fn enter_scope(&mut self) {
+        let next = self.scopes.len() as u32;
+        let current = &self.scopes[self.current as usize];
+
+        let scope = Scope {
+            next_local: current.next_local,
+            count: 0,
+            parent: Some(self.current),
+            locals: BTreeMap::new(),
+        };
+
+        self.scopes.push(scope);
+        self.current = next;
+    }
+
+    fn leave_scope(&mut self) {
+        if let Some(scope) = self.scopes.pop() {
+            self.current = scope.parent.unwrap_or(0);
+            let curr = &mut self.scopes[self.current as usize];
+            if scope.count >= curr.count {
+                curr.count += scope.count;
+            }
+        }
+    }
+}
+
+impl Scope {
+    fn add_local(&mut self, name: &str) -> ir::Local {
+        let local = ir::Local(self.next_local);
+        self.next_local += 1;
+        self.count += 1;
 
         self.locals
             .entry(String::from(name))
@@ -46,16 +105,12 @@ impl Context {
         local
     }
 
-    fn lookup_local(&self, name: &str) -> ir::Local {
-        self.locals[name].last().copied().unwrap()
+    fn lookup_local(&self, name: &str) -> Option<ir::Local> {
+        self.locals.get(name)?.last().copied()
     }
+}
 
-    fn pop_local(&mut self, name: &str) {
-        if let Some(scope) = self.locals.get_mut(name) {
-            scope.pop();
-        }
-    }
-
+impl Context {
     fn next_class_id(&mut self, class_name: &str) -> ir::ClassId {
         let class_id = ir::ClassId(self.class_id.len() as u32);
         if self.class_id.insert(class_name.into(), class_id).is_some() {
@@ -127,7 +182,7 @@ impl Context {
 
         let (lowered_body, locals) = {
             for param in method.parameters.iter() {
-                self.add_local(param);
+                self.scoping.add_local(param);
             }
 
             // TODO: self in static context?
@@ -137,7 +192,7 @@ impl Context {
             };
 
             let result = lower_typed_expr(method.body, self);
-            let locals = self.next_local;
+            let locals = self.scoping.scopes[self.scoping.current as usize].count;
 
             self.reset_context();
 
@@ -151,7 +206,7 @@ impl Context {
             selector: method.selector,
             parameters: method.parameter_types,
             return_type: method.return_type,
-            locals,
+            locals: locals as usize,
             body: lowered_body,
         };
 
@@ -167,8 +222,15 @@ impl Context {
 
     fn reset_context(&mut self) {
         self.current_class = None;
-        self.next_local = 0;
-        self.locals.clear();
+        self.scoping = Scoping {
+            current: 0,
+            scopes: vec![Scope {
+                next_local: 0,
+                count: 0,
+                parent: None,
+                locals: BTreeMap::new(),
+            }],
+        };
     }
 }
 
@@ -219,16 +281,12 @@ fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
 }
 
 fn lower_variable(ctx: &mut Context, name: String) -> ir::Expr {
-    ir::Expr::Variable(ctx.lookup_local(&name))
+    ir::Expr::Variable(ctx.scoping.lookup_local(&name))
 }
 
 fn lower_let(ctx: &mut Context, bind: String, value: typed::Typed<typed::Expression>) -> ir::Expr {
     let lowered_value = lower_typed_expr(value, ctx);
-    let local = ctx.add_local(&bind);
-
-    // let lowered_next = lower_typed_expr(next, ctx);
-    // ctx.pop_local(&bind);
-
+    let local = ctx.scoping.add_local(&bind);
     ir::Expr::Let(local, lowered_value)
 }
 
@@ -238,9 +296,17 @@ fn lower_if_then_else(
     consequence: typed::Typed<typed::Expression>,
     alternative: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
+    ctx.scoping.enter_scope();
     let lowered_condition = lower_typed_expr(condition, ctx);
+    ctx.scoping.leave_scope();
+
+    ctx.scoping.enter_scope();
     let lowered_consequence = lower_typed_expr(consequence, ctx);
+    ctx.scoping.leave_scope();
+
+    ctx.scoping.enter_scope();
     let lowered_alternative = lower_typed_expr(alternative, ctx);
+    ctx.scoping.leave_scope();
 
     ir::Expr::If(lowered_condition, lowered_consequence, lowered_alternative)
 }
@@ -252,22 +318,28 @@ fn lower_if_let_then_else(
     consequence: typed::Typed<typed::Expression>,
     alternative: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
+    ctx.scoping.enter_scope();
     let lowered_nullable = lower_typed_expr(nullable, ctx);
+    ctx.scoping.leave_scope();
 
-    let nullable_local = ctx.add_local("tmp:nullable");
+    let nullable_local = ctx.scoping.add_local("tmp:nullable");
     let nullable_ref = ir::Expression::new(ir::Expr::Variable(nullable_local));
 
     let if_then_else = if let Some(refined) = refined {
-        let local = ctx.add_local(&refined);
+        let local = ctx.scoping.add_local(&refined);
 
+        ctx.scoping.enter_scope();
         let lowered_consequence = lower_typed_expr(consequence, ctx);
+        ctx.scoping.leave_scope();
 
         let lowered_consequence = {
             let r#let = ir::Expression::new(ir::Expr::Let(local, nullable_ref.clone()));
             ir::Expression::new(ir::Expr::Seq(r#let, lowered_consequence))
         };
 
+        ctx.scoping.enter_scope();
         let lowered_alternative = lower_typed_expr(alternative, ctx);
+        ctx.scoping.leave_scope();
 
         ir::Expr::IfNotNull(
             nullable_ref.clone(),
@@ -315,7 +387,7 @@ fn lower_cascade(
     let class_id = ctx.class_type_to_id[class_type];
     let lowered_receiver = lower_typed_expr(receiver, ctx);
 
-    let local_receiver = ctx.add_local("tmp:receiver");
+    let local_receiver = ctx.scoping.add_local("tmp:receiver");
     let receiver = ir::Expression::new(ir::Expr::Variable(local_receiver));
 
     let mut lowered_calls = Vec::new();
@@ -476,9 +548,18 @@ pub fn lower_program(
     }
 
     let mut ctx = Context {
-        next_local: 0,
+        // next_local: 0,
         type_context,
-        locals: Default::default(),
+        scoping: Scoping {
+            current: 0,
+            scopes: vec![Scope {
+                next_local: 0,
+                count: 0,
+                parent: None,
+                locals: BTreeMap::new(),
+            }],
+        },
+        // locals: Default::default(),
         current_class: None,
         class_type_to_id: Default::default(),
         class_id: Default::default(),
