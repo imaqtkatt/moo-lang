@@ -7,6 +7,8 @@ pub mod ast {
         Field(String),
         Constant(Constant),
         SelfRef,
+        Err(Box<Expression>),
+        Propagate(Box<Expression>),
         IfThenElse(Box<Expression>, Box<Expression>, Box<Expression>),
         IfLetThenElse(
             Box<Expression>,
@@ -19,7 +21,7 @@ pub mod ast {
         Pipe(Box<Expression>, Vec<(CallType, Vec<Expression>)>),
         Assignment(Box<Expression>, Box<Expression>),
         Call(Box<Expression>, CallType, Vec<Expression>),
-        Instantiate(String, Vec<Type>, Vec<(String, Expression)>),
+        New(String, Vec<Type>, Vec<(String, Expression)>),
         Group(Box<Expression>),
     }
 
@@ -51,8 +53,10 @@ pub mod ast {
         Int,
         Bool,
         Str,
+        Void,
 
         Named(String, Vec<Type>),
+        Err(Box<Type>, Box<Type>),
         Nullable(Box<Type>),
     }
 
@@ -106,6 +110,8 @@ pub mod typed {
         Variable(String),
         Constant(Constant),
         SelfRef,
+        Err(Typed<Expression>),
+        Propagate(Typed<Expression>),
         Let(String, Typed<Expression>),
         IfThenElse(Typed<Expression>, Typed<Expression>, Typed<Expression>),
         IfLetThenElse(
@@ -121,7 +127,7 @@ pub mod typed {
         Store(String, Typed<Expression>),
         InstanceCall(Typed<Expression>, Selector, Vec<Typed<Expression>>),
         ClassCall(String, Selector, Vec<Typed<Expression>>),
-        Instantiate(String, Vec<(String, Typed<Expression>)>),
+        New(String, Vec<(String, Typed<Expression>)>),
     }
 
     #[derive(Clone, Debug)]
@@ -200,9 +206,11 @@ pub mod ir {
         SelfRef,
 
         Let(Local, Expression),
+        Err(Expression),
 
         If(Expression, Expression, Expression),
         IfNotNull(Expression, Expression, Expression),
+        UnwrapErr(Expression),
         Seq(Expression, Expression),
 
         FieldGet(Expression, FieldId, u32),
@@ -306,69 +314,76 @@ pub mod bb {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct Local(pub u32);
 
-    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum Value {
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Ref {
         Unit,
-        Phi(Box<Value>, Box<Value>),
-        Ref(u32),
+        Null,
+        IntZero,
+        IntOne,
+        SelfRef,
+        Phi {
+            cons_blk: BlockId,
+            altr_blk: BlockId,
+        },
+        Instruction(u32),
+    }
+
+    impl Ref {
+        pub fn trivial(&self) -> bool {
+            match self {
+                Ref::Unit | Ref::Null | Ref::IntZero | Ref::IntOne | Ref::SelfRef => true,
+                Ref::Phi { .. } | Ref::Instruction(_) => false,
+            }
+        }
     }
 
     #[derive(Clone, Copy, Debug)]
     pub enum Constant {
-        Null,
         Int(i32),
         String(u32),
-        SelfRef,
     }
 
     #[derive(Clone, Debug)]
     pub enum Instruction {
         Constant {
-            dst: Value,
             src: Constant,
         },
         Load {
-            dst: Value,
             local: Local,
         },
         Store {
             local: Local,
-            src: Value,
+            src: Ref,
         },
         IsNull {
-            dst: Value,
-            src: Value,
+            src: Ref,
         },
         FieldGet {
-            dst: Value,
-            recv: Value,
+            recv: Ref,
             offset: u32,
         },
         FieldSet {
-            recv: Value,
-            val: Value,
+            recv: Ref,
+            val: Ref,
             offset: u32,
         },
         InstanceCall {
-            dst: Value,
             method: u32,
-            recv: Value,
-            args: Vec<Value>,
+            recv: Ref,
+            args: Vec<Ref>,
         },
         StaticCall {
-            dst: Value,
             class: u32,
             method: u32,
-            args: Vec<Value>,
+            args: Vec<Ref>,
         },
-        Instantiate {
-            dst: Value,
+        Alloc {
             class: u32,
-            args: Vec<Value>,
+            size: u32,
         },
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     pub struct Block {
         pub id: BlockId,
         pub instructions: Vec<Instruction>,
@@ -399,9 +414,10 @@ pub mod bb {
     #[derive(Clone, Debug)]
     pub enum Termination {
         Jump(BlockId),
-        Branch(Value, BlockId, BlockId),
+        JumpWith(BlockId, Ref),
+        Branch(Ref, BlockId, BlockId),
         ReturnVoid,
-        Return(Value),
+        Return(Ref),
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -428,6 +444,23 @@ pub mod bb {
         pub blocks: Vec<Block>,
     }
 
+    impl std::fmt::Debug for Ref {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Unit => write!(f, "Unit"),
+                Self::Null => write!(f, "Null"),
+                Self::IntZero => write!(f, "IntZero"),
+                Self::IntOne => write!(f, "IntOne"),
+                Self::SelfRef => write!(f, "SelfRef"),
+                Self::Phi {
+                    cons_blk: a,
+                    altr_blk: b,
+                } => write!(f, "Phi({a:?}, {b:?})"),
+                Self::Instruction(i) => write!(f, "%{i}"),
+            }
+        }
+    }
+
     impl std::fmt::Debug for Method {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             writeln!(f, "main_block = {:?}", self.main_block)?;
@@ -435,6 +468,16 @@ pub mod bb {
                 writeln!(f, "{block:?}")?;
             }
             writeln!(f)
+        }
+    }
+
+    impl std::fmt::Debug for Block {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            writeln!(f, "Block({:?})", self.id)?;
+            for (i, instruction) in self.instructions.iter().enumerate() {
+                writeln!(f, "%{} = {:?}", i, instruction)?;
+            }
+            writeln!(f, "{:?}", self.termination)
         }
     }
 }

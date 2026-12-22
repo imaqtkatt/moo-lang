@@ -23,14 +23,18 @@ pub enum TokenType {
     Ampersand,
     Equal,
     FatArrow,
+    Or,
+    And,
 
     QuestionMark,
     TypeInt,
     TypeBool,
     TypeStr,
+    TypeVoid,
 
     Class,
     New,
+    Err,
     If,
     Then,
     Else,
@@ -228,10 +232,13 @@ impl<'a> Lexer<'a> {
             "def" => TokenType::Def,
             "class" => TokenType::Class,
             "new" => TokenType::New,
+            "err" => TokenType::Err,
             "if" => TokenType::If,
             "as" => TokenType::As,
             "then" => TokenType::Then,
             "else" => TokenType::Else,
+            "or" => TokenType::Or,
+            "and" => TokenType::And,
             "true" => TokenType::True,
             "false" => TokenType::False,
             "null" => TokenType::Null,
@@ -239,6 +246,7 @@ impl<'a> Lexer<'a> {
             "int" => TokenType::TypeInt,
             "bool" => TokenType::TypeBool,
             "str" => TokenType::TypeStr,
+            "void" => TokenType::TypeVoid,
             _ => TokenType::Ident,
         }
     }
@@ -258,19 +266,24 @@ impl Token {
             | TokenType::Equal
             | TokenType::QuestionMark => self.start + 1,
 
-            TokenType::FatArrow | TokenType::If | TokenType::As | TokenType::In => self.start + 2,
+            TokenType::FatArrow | TokenType::If | TokenType::As | TokenType::In | TokenType::Or => {
+                self.start + 2
+            }
 
             TokenType::Let
             | TokenType::Def
             | TokenType::TypeInt
             | TokenType::TypeStr
-            | TokenType::New => self.start + 3,
+            | TokenType::New
+            | TokenType::Err
+            | TokenType::And => self.start + 3,
 
             TokenType::Then
             | TokenType::Else
             | TokenType::True
             | TokenType::SelfRef
             | TokenType::TypeBool
+            | TokenType::TypeVoid
             | TokenType::Null => self.start + 4,
 
             TokenType::False | TokenType::Class => self.start + 5,
@@ -311,6 +324,7 @@ impl Token {
         &source[self.start..end]
     }
 
+    #[allow(unused)]
     pub fn line_col(&self, source: &str) -> (usize, usize) {
         todo!()
     }

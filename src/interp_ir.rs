@@ -2,44 +2,22 @@ use crate::{shared::Selector, tree::ir};
 
 #[derive(Clone, Debug)]
 pub enum Value {
-    Null,
-    Int(i32),
-    Bool(bool),
-    Str(String),
-    Instance(Instance),
+    Raw(RawValue),
+    Tagged(TaggedValue),
 }
 
-impl Value {
-    pub fn format(&self, env: &Env, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Value::Null => write!(f, "null"),
-            Value::Int(i) => write!(f, "{i}"),
-            Value::Bool(b) => write!(f, "{b}"),
-            Value::Str(s) => write!(f, "{s}"),
-            Value::Instance(instance) => {
-                let class = &env.classes[instance.class.0 as usize];
-                write!(f, "{}", class.name)?;
+#[derive(Clone, Copy, Debug)]
+pub enum RawValue {
+    Int(i32),
+    Bool(bool),
+}
 
-                let fields = instance.fields.borrow();
-                if fields.is_empty() {
-                    return Ok(());
-                }
-
-                write!(f, "[")?;
-                for (idx, value) in fields.iter().enumerate() {
-                    if idx == 0 {
-                        value.format(env, f)?;
-                    } else {
-                        write!(f, ", ")?;
-                        value.format(env, f)?;
-                    }
-                }
-                write!(f, "]")?;
-
-                Ok(())
-            }
-        }
-    }
+#[derive(Clone, Debug)]
+pub enum TaggedValue {
+    Null,
+    Str(String),
+    Instance(Instance),
+    Err(Box<Value>),
 }
 
 // #[derive(Debug)]
@@ -118,10 +96,10 @@ impl Env<'_> {
 
 fn eval_ir_constant(constant: &ir::Constant) -> Value {
     match constant {
-        ir::Constant::Null => Value::Null,
-        ir::Constant::Int(i) => Value::Int(*i),
-        ir::Constant::Bool(b) => Value::Bool(*b),
-        ir::Constant::Str(s) => Value::Str(String::from(s)),
+        ir::Constant::Null => Value::Tagged(TaggedValue::Null),
+        ir::Constant::Int(i) => Value::Raw(RawValue::Int(*i)),
+        ir::Constant::Bool(b) => Value::Raw(RawValue::Bool(*b)),
+        ir::Constant::Str(s) => Value::Tagged(TaggedValue::Str(s.clone())),
     }
 }
 
@@ -133,13 +111,13 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
         ir::Expr::Let(local, value) => {
             let evaled_value = eval_ir_expr(env, value);
             env.put_local(local, evaled_value);
-            Value::Null
+            Value::Tagged(TaggedValue::Null)
         }
         ir::Expr::If(condition, consequence, alternative) => {
             let evaled_condition = eval_ir_expr(env, condition);
             let branch = match evaled_condition {
-                Value::Bool(true) => consequence,
-                Value::Bool(false) => alternative,
+                Value::Raw(RawValue::Bool(true)) => consequence,
+                Value::Raw(RawValue::Bool(false)) => alternative,
                 _ => unreachable!(),
             };
             eval_ir_expr(env, branch)
@@ -149,7 +127,7 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
             eval_ir_expr(env, b)
         }
         ir::Expr::FieldGet(_instance, _field_id, offset) => {
-            let Value::Instance(instance) = env.self_reg() else {
+            let Value::Tagged(TaggedValue::Instance(instance)) = env.self_reg() else {
                 unreachable!()
             };
             let fields = instance.fields.borrow();
@@ -157,36 +135,37 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
         }
         ir::Expr::FieldSet(_receiver, _field_id, offset, value) => {
             let value = eval_ir_expr(env, value);
-            let Value::Instance(instance) = env.self_reg() else {
+            let Value::Tagged(TaggedValue::Instance(instance)) = env.self_reg() else {
                 unreachable!()
             };
             let mut fields = instance.fields.borrow_mut();
             fields[*offset as usize] = value;
-            Value::Null
+            Value::Tagged(TaggedValue::Null)
         }
         ir::Expr::InstanceCall(receiver, method_id, arguments) => {
-            let Value::Instance(receiver) = eval_ir_expr(env, receiver) else {
+            let receiver @ Value::Tagged(TaggedValue::Instance(..)) = eval_ir_expr(env, receiver)
+            else {
                 unreachable!()
             };
 
             let method = env.lookup_method(method_id);
             let arguments = eval_ir_many(env, arguments);
-            method_call(env, method, Value::Instance(receiver), arguments)
+            method_call(env, method, receiver, arguments)
         }
         ir::Expr::ClassCall(_class_id, method_id, arguments) => {
             let method = env.lookup_method(method_id);
             let arguments = eval_ir_many(env, arguments);
-            method_call(env, method, Value::Null, arguments)
+            method_call(env, method, Value::Tagged(TaggedValue::Null), arguments)
         }
         ir::Expr::Instantiate(class_id, init) => {
             let &ir::Class { id, .. } = env.lookup_class(class_id);
             let init = eval_ir_many(env, init);
-            Value::Instance(Instance::instantiate(id, init))
+            Value::Tagged(TaggedValue::Instance(Instance::instantiate(id, init)))
         }
         ir::Expr::IfNotNull(nullable, consequence, alternative) => {
             let evaled_nullable = eval_ir_expr(env, nullable);
 
-            let branch = if let Value::Null = evaled_nullable {
+            let branch = if let Value::Tagged(TaggedValue::Null) = evaled_nullable {
                 alternative
             } else {
                 consequence
@@ -194,6 +173,15 @@ fn eval_ir_expr(env: &mut Env, e: &ir::Expr) -> Value {
 
             eval_ir_expr(env, branch)
         }
+        ir::Expr::Err(e) => Value::Tagged(TaggedValue::Err(Box::new(eval_ir_expr(env, e)))),
+        ir::Expr::UnwrapErr(e) => match eval_ir_expr(env, e) {
+            err @ Value::Tagged(TaggedValue::Err(..)) => {
+                // TODO: fixme
+                _ = env.frames.pop().unwrap();
+                panic!("{err:?}")
+            }
+            other => other,
+        },
     }
 }
 
@@ -202,7 +190,7 @@ fn eval_ir_many(env: &mut Env, exs: &[ir::Expression]) -> Vec<Value> {
 }
 
 fn method_call(env: &mut Env, method: ir::Method, new_self: Value, arguments: Vec<Value>) -> Value {
-    let mut new_locals = vec![Value::Null; method.locals];
+    let mut new_locals = vec![Value::Tagged(TaggedValue::Null); method.locals];
 
     for (slot, argument) in arguments.into_iter().enumerate() {
         new_locals[slot] = argument;
@@ -249,7 +237,12 @@ pub fn eval_ir_program(tree: &ir::Program) -> Value {
 
     let mut env = env;
 
-    method_call(&mut env, main_method, Value::Null, vec![])
+    method_call(
+        &mut env,
+        main_method,
+        Value::Tagged(TaggedValue::Null),
+        vec![],
+    )
 }
 
 #[cfg(test)]

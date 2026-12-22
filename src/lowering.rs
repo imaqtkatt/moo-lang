@@ -274,9 +274,11 @@ fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
         typed::Expression::ClassCall(class_name, selector, arguments) => {
             lower_class_call(ctx, class_name, selector, arguments)
         }
-        typed::Expression::Instantiate(class_name, field_init) => {
+        typed::Expression::New(class_name, field_init) => {
             lower_instantiate(ctx, class_name, field_init)
         }
+        typed::Expression::Err(e) => ir::Expr::Err(lower_typed_expr(e, ctx)),
+        typed::Expression::Propagate(e) => ir::Expr::UnwrapErr(lower_typed_expr(e, ctx)),
     }
 }
 
@@ -298,10 +300,9 @@ fn lower_if_then_else(
 ) -> ir::Expr {
     ctx.scoping.enter_scope();
     let lowered_condition = lower_typed_expr(condition, ctx);
-    ctx.scoping.leave_scope();
-
     ctx.scoping.enter_scope();
     let lowered_consequence = lower_typed_expr(consequence, ctx);
+    ctx.scoping.leave_scope();
     ctx.scoping.leave_scope();
 
     ctx.scoping.enter_scope();
@@ -320,7 +321,6 @@ fn lower_if_let_then_else(
 ) -> ir::Expr {
     ctx.scoping.enter_scope();
     let lowered_nullable = lower_typed_expr(nullable, ctx);
-    ctx.scoping.leave_scope();
 
     let nullable_local = ctx.scoping.add_local("tmp:nullable");
     let nullable_ref = ir::Expression::new(ir::Expr::Variable(nullable_local));
@@ -330,6 +330,7 @@ fn lower_if_let_then_else(
 
         ctx.scoping.enter_scope();
         let lowered_consequence = lower_typed_expr(consequence, ctx);
+        ctx.scoping.leave_scope();
         ctx.scoping.leave_scope();
 
         let lowered_consequence = {
@@ -347,8 +348,14 @@ fn lower_if_let_then_else(
             lowered_alternative,
         )
     } else {
+        ctx.scoping.enter_scope();
         let lowered_consequence = lower_typed_expr(consequence, ctx);
+        ctx.scoping.leave_scope();
+
+        ctx.scoping.enter_scope();
         let lowered_alternative = lower_typed_expr(alternative, ctx);
+        ctx.scoping.leave_scope();
+
         ir::Expr::IfNotNull(
             nullable_ref.clone(),
             lowered_consequence,

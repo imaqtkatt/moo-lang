@@ -129,23 +129,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ident(&mut self) -> ParseResult<String> {
-        let token = self.eat();
-        if let TokenType::Ident = token.token_type {
-            let lexeme = self.lexer.lexeme(token);
-            Ok(String::from(lexeme))
-        } else {
-            self.error(ParseError::ExpectedIdent)
-        }
+        let token = self
+            .expect(TokenType::Ident)
+            .map_err(|(_, d)| (ParseError::ExpectedIdent, d))?;
+        let lexeme = self.lexer.lexeme(token);
+        Ok(String::from(lexeme))
     }
 
     fn parse_keyword(&mut self) -> ParseResult<String> {
-        let token = self.eat();
-        if let TokenType::Keyword = token.token_type {
-            let lexeme = self.lexer.lexeme(token);
-            Ok(String::from(lexeme))
-        } else {
-            self.error(ParseError::ExpectedKeyword)
-        }
+        let token = self
+            .expect(TokenType::Keyword)
+            .map_err(|(_, d)| (ParseError::ExpectedKeyword, d))?;
+        let lexeme = self.lexer.lexeme(token);
+        Ok(String::from(lexeme))
     }
 
     fn parse_primary(&mut self) -> ParseResult<ast::Expression> {
@@ -204,9 +200,7 @@ impl<'a> Parser<'a> {
             field_init.push((keyword, parameter));
         }
 
-        Ok(ast::Expression::Instantiate(
-            class_name, generics, field_init,
-        ))
+        Ok(ast::Expression::New(class_name, generics, field_init))
     }
 
     fn parse_if(&mut self) -> ParseResult<ast::Expression> {
@@ -247,10 +241,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_err(&mut self) -> ParseResult<ast::Expression> {
+        self.expect(TokenType::Err)
+            .and_then(|_| self.parse_infix(Precedence::KeywordCall))
+            .map(|a| ast::Expression::Err(Box::new(a)))
+    }
+
+    fn parse_propagate(&mut self) -> ParseResult<ast::Expression> {
+        self.expect(TokenType::QuestionMark)
+            .and_then(|_| self.parse_infix(Precedence::KeywordCall))
+            .map(|a| ast::Expression::Propagate(Box::new(a)))
+    }
+
     fn parse_prefix(&mut self) -> ParseResult<ast::Expression> {
         match self.peek() {
             TokenType::New => self.parse_new(),
             TokenType::If => self.parse_if(),
+            TokenType::Err => self.parse_err(),
+            TokenType::QuestionMark => self.parse_propagate(),
             _ => self.parse_primary(),
         }
     }
@@ -289,6 +297,9 @@ impl<'a> Parser<'a> {
             TokenType::Null => Precedence::End,
             TokenType::SelfRef => Precedence::End,
             //
+            // TODO: define later
+            TokenType::Or | TokenType::And => Precedence::End,
+            //
             TokenType::Ident => Precedence::UnaryCall,
             TokenType::Keyword => Precedence::KeywordCall,
             // TokenType::LParens => Precedence::UnaryCall,
@@ -303,7 +314,8 @@ impl<'a> Parser<'a> {
             | TokenType::QuestionMark
             | TokenType::TypeInt
             | TokenType::TypeBool
-            | TokenType::TypeStr => Precedence::End,
+            | TokenType::TypeStr
+            | TokenType::TypeVoid => Precedence::End,
 
             TokenType::At
             | TokenType::Class
@@ -315,6 +327,7 @@ impl<'a> Parser<'a> {
             | TokenType::As
             | TokenType::In
             | TokenType::Def
+            | TokenType::Err
             | TokenType::Error
             | TokenType::Eof => Precedence::End,
         }
@@ -426,7 +439,7 @@ impl<'a> Parser<'a> {
     fn parse_primary_type(&mut self) -> ParseResult<ast::Type> {
         match self.peek() {
             TokenType::Ident => self.parse_generic_type(),
-            // TokenType::TypeVoid => self.just(ast::Type::Void),
+            TokenType::TypeVoid => self.just(ast::Type::Void),
             TokenType::TypeInt => self.just(ast::Type::Int),
             TokenType::TypeBool => self.just(ast::Type::Bool),
             TokenType::TypeStr => self.just(ast::Type::Str),
@@ -441,10 +454,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> ParseResult<ast::Type> {
-        match self.peek() {
+        let mut t = match self.peek() {
             TokenType::QuestionMark => self.parse_nullable_type(),
             _ => self.parse_primary_type(),
+        }?;
+
+        if self.consume(TokenType::Or) {
+            let e = self.parse_type()?;
+            t = ast::Type::Err(Box::new(t), Box::new(e));
         }
+
+        Ok(t)
     }
 
     fn parse_nullable_type(&mut self) -> ParseResult<ast::Type> {

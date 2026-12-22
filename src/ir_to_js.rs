@@ -35,9 +35,9 @@ fn ir_class_to_js(
     let field_args = fields.join(", ");
 
     writeln!(f, "// class {}", class.name)?;
-    writeln!(f, "function {}({}) {{", class.name, field_args)?;
+    write!(f, "function {}({}) {{", class.name, field_args)?;
     for field in fields {
-        writeln!(f, "  this.{} = {};", field, field)?;
+        write!(f, "this.{} = {};", field, field)?;
     }
     writeln!(f, "}}")
 }
@@ -176,7 +176,9 @@ fn compile_expr(
             //     return Ok(());
             // }
 
-            write!(f, "['__{selector}'](")?;
+            // write!(f, "['__{selector}'](")?;
+            compile_selector(f, selector)?;
+            write!(f, "(")?;
             for (i, e) in exprs.iter().enumerate() {
                 if i != 0 {
                     write!(f, ", ")?;
@@ -189,7 +191,9 @@ fn compile_expr(
             let class_name = &prog.classes[class_id.0 as usize].name;
             let selector = &prog.methods[method_id.0 as usize].selector;
 
-            write!(f, "{class_name}['__{selector}'](")?;
+            write!(f, "{class_name}")?;
+            compile_selector(f, selector)?;
+            write!(f, "(")?;
             for (i, e) in exprs.iter().enumerate() {
                 if i != 0 {
                     write!(f, ", ")?;
@@ -209,12 +213,14 @@ fn compile_expr(
             }
             write!(f, "))")
         }
+        ir::Expr::Err(expr) => Ok(()),
+        ir::Expr::UnwrapErr(expr) => Ok(()),
     }
 }
 
 fn compile_selector(
     f: &mut impl std::io::Write,
-    selector: shared::Selector,
+    selector: &shared::Selector,
 ) -> std::io::Result<()> {
     write!(f, "['__{selector}']")
 }

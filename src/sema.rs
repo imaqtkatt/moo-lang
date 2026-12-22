@@ -20,6 +20,7 @@ pub struct Context {
     type_variables: BTreeMap<String, TypeId>,
 
     pub type_context: TypeContext,
+    expected_error: Option<TypeId>,
     // substitutions: BTreeMap<TypeVar, Type>,
 }
 
@@ -41,6 +42,7 @@ pub enum AnalysisError {
     ConstructorInitError,
     FieldInitError { missing: String },
     TypeError { got: Type, expected: Type },
+    CannotPropagate,
 }
 
 impl std::fmt::Display for AnalysisError {
@@ -75,6 +77,7 @@ impl std::fmt::Display for AnalysisError {
             AnalysisError::TypeError { got, expected } => {
                 write!(f, "Type error - expected: {:?}, got: {:?}", expected, got)
             }
+            AnalysisError::CannotPropagate => write!(f, "Cannot propagate error type"),
         }
     }
 }
@@ -106,9 +109,9 @@ impl Class {
 
 #[derive(Clone, Debug)]
 pub struct ClassInstance {
-    pub class_type: ClassType,
+    class_type: ClassType,
     pub type_id: TypeId,
-    pub generics: Vec<TypeId>,
+    generics: Vec<TypeId>,
     pub fields: Vec<(String, TypeId)>,
 }
 
@@ -121,17 +124,26 @@ enum Bind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HoleId(u32);
+
 #[derive(Debug, Default)]
 pub struct TypeContext {
     types: Vec<Type>,
     type_cache: std::collections::HashMap<Type, TypeId>,
+    holes: Vec<Hole>,
 }
+
+#[derive(Clone, Debug)]
+pub struct Hole(std::rc::Rc<std::cell::RefCell<Option<TypeId>>>);
 
 const NULL_TYPE: TypeId = TypeId(0);
 pub const VOID_TYPE: TypeId = TypeId(1);
 const INT_TYPE: TypeId = TypeId(2);
 const BOOL_TYPE: TypeId = TypeId(3);
 const STR_TYPE: TypeId = TypeId(4);
+#[allow(unused)]
+const NEVER_TYPE: TypeId = TypeId(5);
 
 impl TypeId {
     pub fn is_void(self) -> bool {
@@ -147,6 +159,7 @@ impl TypeContext {
         context.put(Type::Int);
         context.put(Type::Bool);
         context.put(Type::Str);
+        context.put(Type::Never);
         context
     }
 
@@ -173,6 +186,33 @@ impl TypeContext {
     pub fn get(&self, TypeId(id): TypeId) -> &Type {
         &self.types[id as usize]
     }
+
+    pub fn new_hole(&mut self) -> TypeId {
+        let hole_id = HoleId(self.holes.len() as u32);
+        self.holes
+            .push(Hole(std::rc::Rc::new(std::cell::RefCell::new(None))));
+        self.put(Type::Hole(hole_id))
+    }
+
+    pub fn get_hole(&self, HoleId(id): HoleId) -> Hole {
+        self.holes[id as usize].clone()
+    }
+
+    pub fn unify_hole(&self, HoleId(id): HoleId, t: TypeId) -> bool {
+        let hole = &self.holes[id as usize];
+        let mut hole_mut = hole.0.borrow_mut();
+        match &*hole_mut {
+            Some(a) => {
+                let a_ = self.get(*a);
+                let t_ = self.get(t);
+                Type::unify(self, a_, t_, *a, t)
+            }
+            None => {
+                hole_mut.replace(t);
+                true
+            }
+        }
+    }
 }
 
 // TODO: implement pretty print for Type
@@ -182,11 +222,13 @@ pub enum Type {
     Int,
     Bool,
     Str,
+    Never,
+    Err(TypeId, TypeId),
     Class(ClassType, Vec<TypeId>),
     // ClassInstantiated(ClassType, Vec<TypeId>),
     Nullable(TypeId),
     TypeVar(TypeVar),
-
+    Hole(HoleId),
     Null,
 }
 
@@ -197,8 +239,10 @@ pub struct ClassType(u32);
 pub struct TypeVar(u32);
 
 impl Type {
-    fn subtype(type_context: &TypeContext, a: &Type, b: &Type) -> bool {
+    fn unify(type_context: &TypeContext, a: &Type, b: &Type, a_id: TypeId, b_id: TypeId) -> bool {
         match (a, b) {
+            (Type::Never, _) | (_, Type::Never) => true,
+
             (Type::Void, Type::Void) => true,
             (Type::Int, Type::Int) => true,
             (Type::Bool, Type::Bool) => true,
@@ -208,21 +252,40 @@ impl Type {
 
             (Type::Class(a, b), Type::Class(c, d)) if a == c => {
                 b.iter().zip(d.iter()).all(|(x, y)| {
-                    let x = type_context.get(*x);
-                    let y = type_context.get(*y);
-                    Type::subtype(type_context, x, y)
+                    let x_ = type_context.get(*x);
+                    let y_ = type_context.get(*y);
+                    Type::unify(type_context, x_, y_, *x, *y)
                 })
             }
 
             (Type::Null, Type::Nullable(_)) => true,
             (Type::Nullable(a), Type::Nullable(b)) => {
-                let a = type_context.get(*a);
-                let b = type_context.get(*b);
-                Type::subtype(type_context, a, b)
+                let a_ = type_context.get(*a);
+                let b_ = type_context.get(*b);
+                Type::unify(type_context, a_, b_, *a, *b)
             }
             (a, Type::Nullable(b)) => {
-                let b = type_context.get(*b);
-                Type::subtype(type_context, a, b)
+                let b_ = type_context.get(*b);
+                Type::unify(type_context, a, b_, a_id, *b)
+            }
+
+            (Type::Hole(a), Type::Hole(b)) if a == b => true,
+            (Type::Hole(a), _b) => type_context.unify_hole(*a, b_id),
+            (_a, Type::Hole(b)) => type_context.unify_hole(*b, a_id),
+
+            (Type::Err(a, b), Type::Err(c, d)) => {
+                let a_ = type_context.get(*a);
+                let c_ = type_context.get(*c);
+                if !Type::unify(type_context, a_, c_, *a, *c) {
+                    return false;
+                }
+                let b_ = type_context.get(*b);
+                let d_ = type_context.get(*d);
+                Type::unify(type_context, b_, d_, *b, *d)
+            }
+            (a, Type::Err(b, _)) => {
+                let b_ = type_context.get(*b);
+                Type::unify(type_context, a, b_, a_id, *b)
             }
 
             (_, _) => false,
@@ -366,7 +429,20 @@ impl Context {
                 let new_nullable = self.instantiate(nullable, args);
                 self.type_context.put(Type::Nullable(new_nullable))
             }
-            Type::Void | Type::Int | Type::Bool | Type::Str | Type::Null => a,
+            Type::Hole(hole) => {
+                let hole = self.type_context.get_hole(hole);
+                let hole_ref = hole.0.borrow();
+                match &*hole_ref {
+                    Some(inner) => self.instantiate(*inner, args),
+                    None => a,
+                }
+            }
+            Type::Err(s, e) => {
+                let s = self.instantiate(s, args);
+                let e = self.instantiate(e, args);
+                self.type_context.put(Type::Err(s, e))
+            }
+            Type::Void | Type::Int | Type::Bool | Type::Str | Type::Never | Type::Null => a,
         }
     }
 
@@ -375,15 +451,19 @@ impl Context {
             Ok(())?
         }
 
-        let a = self.type_context.get(a);
-        let b = self.type_context.get(b);
+        // if a == NEVER_TYPE {
+        //     Ok(())?
+        // }
 
-        if Type::subtype(&self.type_context, a, b) {
+        let a_ = self.type_context.get(a);
+        let b_ = self.type_context.get(b);
+
+        if Type::unify(&self.type_context, a_, b_, a, b) {
             Ok(())
         } else {
             Err(AnalysisError::TypeError {
-                got: a.clone(),
-                expected: b.clone(),
+                got: a_.clone(),
+                expected: b_.clone(),
             })
         }
     }
@@ -423,7 +503,7 @@ impl Analyze for tree::ast::Expression {
                 Ok(Self::Output::new(elaborated, t))
             }
             tree::ast::Expression::Field(name) => {
-                let Ok((Bind::Field, t)) = ctx.lookup_local(&name) else {
+                let Ok((Bind::Field, t)) = ctx.lookup_local(&format!("@{name}")) else {
                     Err(AnalysisError::ExpectedFieldVariable)?
                 };
                 let elaborated = tree::typed::Expression::Load(name);
@@ -449,6 +529,25 @@ impl Analyze for tree::ast::Expression {
                 tree::typed::Expression::SelfRef,
                 ctx.locals["self"].1,
             )),
+            tree::ast::Expression::Err(err) => {
+                let err = err.analyze(ctx)?;
+                let success_hole = ctx.type_context.new_hole();
+                let t = ctx.type_context.put(Type::Err(success_hole, err.r#type));
+
+                Ok(Self::Output::new(tree::typed::Expression::Err(err), t))
+            }
+            tree::ast::Expression::Propagate(e) => {
+                let success_hole = ctx.type_context.new_hole();
+                let err_type = ctx.expected_error.ok_or(AnalysisError::CannotPropagate)?;
+                let expected = ctx.type_context.put(Type::Err(success_hole, err_type));
+
+                let err = check_expression(ctx, *e, expected)?;
+
+                Ok(Self::Output::new(
+                    tree::typed::Expression::Propagate(err),
+                    success_hole,
+                ))
+            }
             tree::ast::Expression::IfThenElse(condition, consequence, alternative) => {
                 let condition = check_expression(ctx, *condition, BOOL_TYPE)?;
 
@@ -485,10 +584,7 @@ impl Analyze for tree::ast::Expression {
                         Bind::Field => tree::typed::Expression::Load(name.clone()),
                         Bind::Local => tree::typed::Expression::Variable(name.clone()),
                     };
-                    let nullable = tree::typed::Typed {
-                        value: Box::new(nullable),
-                        r#type: t,
-                    };
+                    let nullable = tree::typed::Typed::new(nullable, t);
 
                     let if_let_then_else = tree::typed::Expression::IfLetThenElse(
                         nullable,
@@ -620,7 +716,7 @@ impl Analyze for tree::ast::Expression {
             }
             tree::ast::Expression::Assignment(field, new_value) => match l_value(*field)? {
                 tree::ast::Expression::Field(name) => {
-                    let Ok((Bind::Field, t)) = ctx.lookup_local(&name) else {
+                    let Ok((Bind::Field, t)) = ctx.lookup_local(&format!("@{name}")) else {
                         Err(AnalysisError::ExpectedFieldVariable)?
                     };
 
@@ -631,8 +727,8 @@ impl Analyze for tree::ast::Expression {
                     Ok(Self::Output::new(field_set, VOID_TYPE))
                 }
                 tree::ast::Expression::Variable(name) => {
-                    let value = r_value(*new_value)?;
-                    let value = value.analyze(ctx)?;
+                    let hole = ctx.type_context.new_hole();
+                    let value = check_expression(ctx, *new_value, hole)?;
 
                     if value.r#type.is_void() {
                         Err(AnalysisError::AssignmentToVoid)?
@@ -700,7 +796,7 @@ impl Analyze for tree::ast::Expression {
                     Ok(Self::Output::new(instance_call, method_return_type))
                 }
             }
-            tree::ast::Expression::Instantiate(class_name, types, field_init) => {
+            tree::ast::Expression::New(class_name, types, field_init) => {
                 let analyzed_types = types
                     .into_iter()
                     .map(|t| analyze_type(ctx, t))
@@ -731,7 +827,7 @@ impl Analyze for tree::ast::Expression {
                     ordered_fields.push((name, init));
                 }
 
-                let instantiate = tree::typed::Expression::Instantiate(class_name, ordered_fields);
+                let instantiate = tree::typed::Expression::New(class_name, ordered_fields);
 
                 Ok(Self::Output::new(instantiate, class.type_id))
             }
@@ -754,13 +850,15 @@ fn r_value(tree: tree::ast::Expression) -> Result<tree::ast::Expression, Analysi
         | tree::ast::Expression::Field(..)
         | tree::ast::Expression::Constant(..)
         | tree::ast::Expression::SelfRef
+        | tree::ast::Expression::Err(..)
+        | tree::ast::Expression::Propagate(..)
         | tree::ast::Expression::IfThenElse(..)
         | tree::ast::Expression::IfLetThenElse(..)
         | tree::ast::Expression::Seq(..)
         | tree::ast::Expression::Cascade(..)
         | tree::ast::Expression::Pipe(..)
         | tree::ast::Expression::Call(..)
-        | tree::ast::Expression::Instantiate(..)
+        | tree::ast::Expression::New(..)
         | tree::ast::Expression::Group(..) => Ok(tree),
     }
 }
@@ -794,6 +892,7 @@ fn analyze_type(ctx: &mut Context, t: tree::ast::Type) -> Result<TypeId, Analysi
         tree::ast::Type::Int => Ok(INT_TYPE),
         tree::ast::Type::Bool => Ok(BOOL_TYPE),
         tree::ast::Type::Str => Ok(STR_TYPE),
+        tree::ast::Type::Void => Ok(VOID_TYPE),
         tree::ast::Type::Named(name, args)
             if args.is_empty()
                 && let Ok(t) = ctx.lookup_type_variable(&name) =>
@@ -812,6 +911,11 @@ fn analyze_type(ctx: &mut Context, t: tree::ast::Type) -> Result<TypeId, Analysi
             let instance = ctx.instantiate_class(&name, args.clone())?;
 
             Ok(instance.type_id)
+        }
+        tree::ast::Type::Err(s, e) => {
+            let success = analyze_type(ctx, *s)?;
+            let err = analyze_type(ctx, *e)?;
+            Ok(ctx.type_context.put(Type::Err(success, err)))
         }
         tree::ast::Type::Nullable(inner) => {
             let inner = analyze_type(ctx, *inner)?;
@@ -960,15 +1064,21 @@ fn define_method(
             );
 
             for (a, b) in class.fields.iter().cloned() {
-                _ = ctx.bind(&a, (Bind::Field, b));
+                _ = ctx.bind(&format!("@{a}"), (Bind::Field, b));
             }
         }
         for (a, b) in method.parameters.iter().zip(method_type.param_types.iter()) {
             _ = ctx.bind(a, (Bind::Local, *b));
         }
 
-        let body = method.body.analyze(ctx)?;
-        ctx.check_type(body.r#type, method_type.return_type)?;
+        let expected_error = match ctx.type_context.get(method_type.return_type) {
+            Type::Err(_, err) => Some(*err),
+            _ => None,
+        };
+
+        let prev_err_type = std::mem::replace(&mut ctx.expected_error, expected_error);
+        let body = check_expression(ctx, method.body, method_type.return_type)?;
+        ctx.expected_error = prev_err_type;
         ctx.locals.clear();
         body
     };
@@ -1004,6 +1114,7 @@ pub fn analyze_program(
         type_variables: BTreeMap::new(),
 
         type_context: TypeContext::new(),
+        expected_error: None,
     };
 
     // let string_class = {
