@@ -11,6 +11,7 @@ pub enum TokenType {
     SelfRef,
 
     Keyword,
+    Underscore,
 
     LParens,
     RParens,
@@ -206,6 +207,7 @@ impl<'a> Lexer<'a> {
             '=' if self.consume('>') => TokenType::FatArrow,
             '=' => TokenType::Equal,
             '-' => todo!(),
+            '_' => TokenType::Underscore,
             c if c.is_ascii_digit() => {
                 self.skip_while(char::is_ascii_digit);
                 TokenType::Number
@@ -264,7 +266,8 @@ impl Token {
             | TokenType::Semicolon
             | TokenType::Ampersand
             | TokenType::Equal
-            | TokenType::QuestionMark => self.start + 1,
+            | TokenType::QuestionMark
+            | TokenType::Underscore => self.start + 1,
 
             TokenType::FatArrow | TokenType::If | TokenType::As | TokenType::In | TokenType::Or => {
                 self.start + 2

@@ -189,7 +189,7 @@ impl<'a> Parser<'a> {
     fn parse_new(&mut self) -> ParseResult<ast::Expression> {
         self.expect(TokenType::New)?;
         let class_name = self.parse_ident()?;
-        let generics = self.parse_generics(|p| p.parse_type())?;
+        let generics = self.parse_generics(|p| p.parse_type(true))?;
 
         let mut field_init = Vec::new();
 
@@ -301,7 +301,7 @@ impl<'a> Parser<'a> {
             TokenType::Or | TokenType::And => Precedence::End,
             //
             TokenType::Ident => Precedence::UnaryCall,
-            TokenType::Keyword => Precedence::KeywordCall,
+            TokenType::Keyword | TokenType::Underscore => Precedence::KeywordCall,
             // TokenType::LParens => Precedence::UnaryCall,
             TokenType::LParens => Precedence::End,
             //
@@ -436,16 +436,16 @@ impl<'a> Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn parse_primary_type(&mut self) -> ParseResult<ast::Type> {
+    fn parse_primary_type(&mut self, underscore: bool) -> ParseResult<ast::Type> {
         match self.peek() {
-            TokenType::Ident => self.parse_generic_type(),
+            TokenType::Ident => self.parse_generic_type(underscore),
             TokenType::TypeVoid => self.just(ast::Type::Void),
             TokenType::TypeInt => self.just(ast::Type::Int),
             TokenType::TypeBool => self.just(ast::Type::Bool),
             TokenType::TypeStr => self.just(ast::Type::Str),
             TokenType::LParens => {
                 self.expect(TokenType::LParens)?;
-                let t = self.parse_type()?;
+                let t = self.parse_type(underscore)?;
                 self.expect(TokenType::RParens)?;
                 Ok(t)
             }
@@ -453,29 +453,34 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_type(&mut self) -> ParseResult<ast::Type> {
+    fn parse_type(&mut self, underscore: bool) -> ParseResult<ast::Type> {
         let mut t = match self.peek() {
-            TokenType::QuestionMark => self.parse_nullable_type(),
-            _ => self.parse_primary_type(),
+            TokenType::QuestionMark => self.parse_nullable_type(underscore),
+            TokenType::Underscore if underscore => {
+                self.eat();
+                Ok(ast::Type::Hole)
+            }
+            TokenType::Underscore => panic!("hole type not permitted here"),
+            _ => self.parse_primary_type(underscore),
         }?;
 
         if self.consume(TokenType::Or) {
-            let e = self.parse_type()?;
+            let e = self.parse_type(underscore)?;
             t = ast::Type::Err(Box::new(t), Box::new(e));
         }
 
         Ok(t)
     }
 
-    fn parse_nullable_type(&mut self) -> ParseResult<ast::Type> {
+    fn parse_nullable_type(&mut self, underscore: bool) -> ParseResult<ast::Type> {
         self.expect(TokenType::QuestionMark)?;
-        let t = self.parse_type()?;
+        let t = self.parse_type(underscore)?;
         Ok(ast::Type::Nullable(Box::new(t)))
     }
 
-    fn parse_generic_type(&mut self) -> ParseResult<ast::Type> {
+    fn parse_generic_type(&mut self, underscore: bool) -> ParseResult<ast::Type> {
         let named = self.parse_ident()?;
-        let types = self.parse_generics(|p| p.parse_type())?;
+        let types = self.parse_generics(|p| p.parse_type(underscore))?;
 
         Ok(ast::Type::Named(named, types))
     }
@@ -518,7 +523,7 @@ impl<'a> Parser<'a> {
 
         while let TokenType::Keyword = self.peek() {
             let field_name = self.parse_keyword()?;
-            let field_type = self.parse_type()?;
+            let field_type = self.parse_type(false)?;
 
             fields.push((field_name, field_type));
         }
@@ -572,7 +577,7 @@ impl<'a> Parser<'a> {
         if let TokenType::Keyword = self.peek() {
             while let TokenType::Keyword = self.peek() {
                 let parameter = self.parse_keyword()?;
-                let parameter_type = self.parse_type()?;
+                let parameter_type = self.parse_type(false)?;
 
                 selector = selector.push(&parameter);
                 parameters.push(parameter_type);
@@ -584,7 +589,7 @@ impl<'a> Parser<'a> {
 
         let return_type = if self.is(TokenType::FatArrow) {
             self.expect(TokenType::FatArrow)?;
-            let return_type = self.parse_type()?;
+            let return_type = self.parse_type(false)?;
             Some(return_type)
         } else {
             None

@@ -10,9 +10,9 @@ struct Ctx<'ctx> {
 }
 
 impl Ctx<'_> {
-    pub fn method_returns_void(&self, method: u32) -> bool {
-        self.methods[method as usize].return_type.is_void()
-    }
+    // pub fn method_returns_void(&self, method: u32) -> bool {
+    //     self.methods[method as usize].return_type.is_void()
+    // }
 
     pub fn add(&mut self, block_id: bb::BlockId, instruction: bb::Instruction) -> bb::Ref {
         let block = &mut self.blocks[block_id.0];

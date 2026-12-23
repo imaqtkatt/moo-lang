@@ -145,28 +145,42 @@ const STR_TYPE: TypeId = TypeId(4);
 #[allow(unused)]
 const NEVER_TYPE: TypeId = TypeId(5);
 
+const CONST_TYPES: &[Type] = &[
+    Type::Null,
+    Type::Void,
+    Type::Int,
+    Type::Bool,
+    Type::Str,
+    Type::Never,
+];
+
 impl TypeId {
-    pub fn is_void(self) -> bool {
-        self == VOID_TYPE
+    pub const fn is_void(self) -> bool {
+        self.0 == VOID_TYPE.0
+    }
+
+    pub const fn new(idx: u32) -> Self {
+        Self(6 + idx)
+    }
+
+    pub const fn index(self) -> Option<usize> {
+        if self.0 > 5 {
+            Some((self.0 - 6) as usize)
+        } else {
+            None
+        }
     }
 }
 
 impl TypeContext {
     pub fn new() -> Self {
-        let mut context = Self::default();
-        context.put(Type::Null);
-        context.put(Type::Void);
-        context.put(Type::Int);
-        context.put(Type::Bool);
-        context.put(Type::Str);
-        context.put(Type::Never);
-        context
+        Self::default()
     }
 
     pub fn put(&mut self, t: Type) -> TypeId {
         if let Type::TypeVar(..) = t {
             let id = self.types.len() as u32;
-            let type_id = TypeId(id);
+            let type_id = TypeId::new(id);
             self.types.push(t);
             return type_id;
         }
@@ -175,7 +189,7 @@ impl TypeContext {
         match entry {
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 let id = self.types.len() as u32;
-                let type_id = TypeId(id);
+                let type_id = TypeId::new(id);
                 self.types.push(t);
                 *vacant.insert(type_id)
             }
@@ -183,8 +197,12 @@ impl TypeContext {
         }
     }
 
-    pub fn get(&self, TypeId(id): TypeId) -> &Type {
-        &self.types[id as usize]
+    pub fn get(&self, type_id: TypeId) -> &Type {
+        if let Some(idx) = type_id.index() {
+            &self.types[idx]
+        } else {
+            &CONST_TYPES[type_id.0 as usize]
+        }
     }
 
     pub fn new_hole(&mut self) -> TypeId {
@@ -921,6 +939,7 @@ fn analyze_type(ctx: &mut Context, t: tree::ast::Type) -> Result<TypeId, Analysi
             let inner = analyze_type(ctx, *inner)?;
             Ok(ctx.type_context.put(Type::Nullable(inner)))
         }
+        tree::ast::Type::Hole => Ok(ctx.type_context.new_hole()),
     }
 }
 

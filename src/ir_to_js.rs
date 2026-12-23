@@ -213,8 +213,8 @@ fn compile_expr(
             }
             write!(f, "))")
         }
-        ir::Expr::Err(expr) => Ok(()),
-        ir::Expr::UnwrapErr(expr) => Ok(()),
+        ir::Expr::Err(_) => Ok(()),
+        ir::Expr::UnwrapErr(_) => Ok(()),
     }
 }
 

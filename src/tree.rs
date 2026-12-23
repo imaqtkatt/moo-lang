@@ -58,6 +58,8 @@ pub mod ast {
         Named(String, Vec<Type>),
         Err(Box<Type>, Box<Type>),
         Nullable(Box<Type>),
+
+        Hole,
     }
 
     #[derive(Clone, Debug)]
@@ -479,5 +481,51 @@ pub mod bb {
             }
             writeln!(f, "{:?}", self.termination)
         }
+    }
+}
+
+mod ir2 {
+    use std::rc::Rc;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Local(pub u32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ClassId(pub u32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct FieldId(pub u32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct MethodId(pub u32);
+
+    #[derive(Clone, Debug)]
+    pub enum Stmt {
+        Let(Local, Rc<Stmt>),
+        If(Rc<Stmt>, Rc<Stmt>, Rc<Stmt>),
+        Blk(Vec<Stmt>),
+        Err(Rc<Stmt>),
+        Propagate(Rc<Stmt>),
+        New(ClassId, Vec<Stmt>),
+        FieldGet(FieldId, Rc<Stmt>),
+        FieldSet(Rc<Stmt>, FieldId, Rc<Stmt>),
+        InstanceCall(Rc<Stmt>, MethodId, Vec<Stmt>),
+        StaticCall(ClassId, MethodId, Vec<Stmt>),
+        Expr(Expr),
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum Expr {
+        Constant(Constant),
+        Var(Local),
+        SelfRef,
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum Constant {
+        Null,
+        Int(i32),
+        Bool(bool),
+        Str(String),
     }
 }

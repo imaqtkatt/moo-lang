@@ -44,7 +44,7 @@ class Main
 let class Main main => LinkedList[int]
 def class Main main =>
   -- let list = LinkedList[_] empty in
-  list = new LinkedList[int] head: null;
+  list = new LinkedList[_] head: null;
   list add: 1
      & add: 2
      & add: 3
