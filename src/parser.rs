@@ -43,6 +43,7 @@ pub enum ParseError {
     ExpectedTopLevel,
     ExpectedIdent,
     ExpectedKeyword,
+    HoleTypeNotPermitted,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +70,7 @@ impl std::fmt::Display for ParseError {
             ParseError::ExpectedTopLevel => write!(f, "Expected Top Level"),
             ParseError::ExpectedIdent => write!(f, "Expected Ident"),
             ParseError::ExpectedKeyword => write!(f, "Expected Keyword"),
+            ParseError::HoleTypeNotPermitted => write!(f, "Hole type not permitted"),
         }
     }
 }
@@ -443,6 +445,8 @@ impl<'a> Parser<'a> {
             TokenType::TypeInt => self.just(ast::Type::Int),
             TokenType::TypeBool => self.just(ast::Type::Bool),
             TokenType::TypeStr => self.just(ast::Type::Str),
+            TokenType::Underscore if underscore => self.just(ast::Type::Hole),
+            TokenType::Underscore => self.error(ParseError::HoleTypeNotPermitted),
             TokenType::LParens => {
                 self.expect(TokenType::LParens)?;
                 let t = self.parse_type(underscore)?;
@@ -456,11 +460,6 @@ impl<'a> Parser<'a> {
     fn parse_type(&mut self, underscore: bool) -> ParseResult<ast::Type> {
         let mut t = match self.peek() {
             TokenType::QuestionMark => self.parse_nullable_type(underscore),
-            TokenType::Underscore if underscore => {
-                self.eat();
-                Ok(ast::Type::Hole)
-            }
-            TokenType::Underscore => panic!("hole type not permitted here"),
             _ => self.parse_primary_type(underscore),
         }?;
 

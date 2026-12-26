@@ -181,17 +181,20 @@ impl Context {
         let method_id = self.method_id[&(class_id, method.selector.clone())];
 
         let (lowered_body, locals) = {
+            // TODO: self in static context?
+            self.current_class = match method.method_type {
+                typed::MethodType::Class => None,
+                typed::MethodType::Instance => {
+                    self.scoping.add_local("self");
+                    Some(self.class_id[&method.receiver])
+                }
+            };
+
             for param in method.parameters.iter() {
                 self.scoping.add_local(param);
             }
 
-            // TODO: self in static context?
-            self.current_class = match method.method_type {
-                typed::MethodType::Class => None,
-                typed::MethodType::Instance => Some(self.class_id[&method.receiver]),
-            };
-
-            let result = lower_typed_expr(method.body, self);
+            let result = lower_typed_expr(self, method.body);
             let locals = self.scoping.scopes[self.scoping.current as usize].count;
 
             self.reset_context();
@@ -209,9 +212,6 @@ impl Context {
             locals: locals as usize,
             body: lowered_body,
         };
-
-        let foo = crate::basic_blocks::ir_method_to_bb(&self.methods, ir_method.clone());
-        println!("{foo:?}");
 
         self.methods.push(ir_method);
 
@@ -243,19 +243,19 @@ fn lower_constant(constant: typed::Constant) -> ir::Constant {
     }
 }
 
-fn lower_typed_expr(e: typed::Typed<typed::Expression>, ctx: &mut Context) -> ir::Expression {
+fn lower_typed_expr(ctx: &mut Context, e: typed::Typed<typed::Expression>) -> ir::Expression {
     ir::Expression::new(lower_expr(*e.value, ctx))
 }
 
-fn lower_many(xs: Vec<typed::Typed<typed::Expression>>, ctx: &mut Context) -> Vec<ir::Expression> {
-    xs.into_iter().map(|a| lower_typed_expr(a, ctx)).collect()
+fn lower_many(ctx: &mut Context, xs: Vec<typed::Typed<typed::Expression>>) -> Vec<ir::Expression> {
+    xs.into_iter().map(|a| lower_typed_expr(ctx, a)).collect()
 }
 
 fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
     match e {
         typed::Expression::Variable(name) => lower_variable(ctx, name),
         typed::Expression::Constant(constant) => ir::Expr::Constant(lower_constant(constant)),
-        typed::Expression::SelfRef => ir::Expr::SelfRef,
+        typed::Expression::SelfRef => ir::Expr::Variable(ir::Local(0)),
         typed::Expression::Let(bind, value) => lower_let(ctx, bind, value),
         typed::Expression::IfThenElse(condition, consequence, alternative) => {
             lower_if_then_else(ctx, condition, consequence, alternative)
@@ -277,8 +277,8 @@ fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
         typed::Expression::New(class_name, field_init) => {
             lower_instantiate(ctx, class_name, field_init)
         }
-        typed::Expression::Err(e) => ir::Expr::Err(lower_typed_expr(e, ctx)),
-        typed::Expression::Propagate(e) => ir::Expr::UnwrapErr(lower_typed_expr(e, ctx)),
+        typed::Expression::Err(e) => ir::Expr::Err(lower_typed_expr(ctx, e)),
+        typed::Expression::Propagate(e) => ir::Expr::UnwrapErr(lower_typed_expr(ctx, e)),
     }
 }
 
@@ -287,7 +287,7 @@ fn lower_variable(ctx: &mut Context, name: String) -> ir::Expr {
 }
 
 fn lower_let(ctx: &mut Context, bind: String, value: typed::Typed<typed::Expression>) -> ir::Expr {
-    let lowered_value = lower_typed_expr(value, ctx);
+    let lowered_value = lower_typed_expr(ctx, value);
     let local = ctx.scoping.add_local(&bind);
     ir::Expr::Let(local, lowered_value)
 }
@@ -299,14 +299,14 @@ fn lower_if_then_else(
     alternative: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
     ctx.scoping.enter_scope();
-    let lowered_condition = lower_typed_expr(condition, ctx);
+    let lowered_condition = lower_typed_expr(ctx, condition);
     ctx.scoping.enter_scope();
-    let lowered_consequence = lower_typed_expr(consequence, ctx);
+    let lowered_consequence = lower_typed_expr(ctx, consequence);
     ctx.scoping.leave_scope();
     ctx.scoping.leave_scope();
 
     ctx.scoping.enter_scope();
-    let lowered_alternative = lower_typed_expr(alternative, ctx);
+    let lowered_alternative = lower_typed_expr(ctx, alternative);
     ctx.scoping.leave_scope();
 
     ir::Expr::If(lowered_condition, lowered_consequence, lowered_alternative)
@@ -320,7 +320,7 @@ fn lower_if_let_then_else(
     alternative: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
     ctx.scoping.enter_scope();
-    let lowered_nullable = lower_typed_expr(nullable, ctx);
+    let lowered_nullable = lower_typed_expr(ctx, nullable);
 
     let nullable_local = ctx.scoping.add_local("tmp:nullable");
     let nullable_ref = ir::Expression::new(ir::Expr::Variable(nullable_local));
@@ -329,7 +329,7 @@ fn lower_if_let_then_else(
         let local = ctx.scoping.add_local(&refined);
 
         ctx.scoping.enter_scope();
-        let lowered_consequence = lower_typed_expr(consequence, ctx);
+        let lowered_consequence = lower_typed_expr(ctx, consequence);
         ctx.scoping.leave_scope();
         ctx.scoping.leave_scope();
 
@@ -339,7 +339,7 @@ fn lower_if_let_then_else(
         };
 
         ctx.scoping.enter_scope();
-        let lowered_alternative = lower_typed_expr(alternative, ctx);
+        let lowered_alternative = lower_typed_expr(ctx, alternative);
         ctx.scoping.leave_scope();
 
         ir::Expr::IfNotNull(
@@ -349,11 +349,11 @@ fn lower_if_let_then_else(
         )
     } else {
         ctx.scoping.enter_scope();
-        let lowered_consequence = lower_typed_expr(consequence, ctx);
+        let lowered_consequence = lower_typed_expr(ctx, consequence);
         ctx.scoping.leave_scope();
 
         ctx.scoping.enter_scope();
-        let lowered_alternative = lower_typed_expr(alternative, ctx);
+        let lowered_alternative = lower_typed_expr(ctx, alternative);
         ctx.scoping.leave_scope();
 
         ir::Expr::IfNotNull(
@@ -375,8 +375,8 @@ fn lower_seq(
     a: typed::Typed<typed::Expression>,
     b: typed::Typed<typed::Expression>,
 ) -> ir::Expr {
-    let a = lower_typed_expr(a, ctx);
-    let b = lower_typed_expr(b, ctx);
+    let a = lower_typed_expr(ctx, a);
+    let b = lower_typed_expr(ctx, b);
 
     ir::Expr::Seq(a, b)
 }
@@ -392,7 +392,7 @@ fn lower_cascade(
         unreachable!()
     };
     let class_id = ctx.class_type_to_id[class_type];
-    let lowered_receiver = lower_typed_expr(receiver, ctx);
+    let lowered_receiver = lower_typed_expr(ctx, receiver);
 
     let local_receiver = ctx.scoping.add_local("tmp:receiver");
     let receiver = ir::Expression::new(ir::Expr::Variable(local_receiver));
@@ -401,7 +401,7 @@ fn lower_cascade(
 
     for (selector, arguments) in messages {
         let method_id = ctx.method_id[&(class_id, selector)];
-        let lowered_arguments = lower_many(arguments, ctx);
+        let lowered_arguments = lower_many(ctx, arguments);
         let lowered_call = ir::Expr::InstanceCall(receiver.clone(), method_id, lowered_arguments);
         lowered_calls.push(lowered_call);
     }
@@ -431,14 +431,14 @@ fn lower_pipe(
     let mut curr_class_type = *curr_class_type;
     let mut curr_class_id = ctx.class_type_to_id[&curr_class_type];
 
-    let mut lowered_calls = std::rc::Rc::unwrap_or_clone(lower_typed_expr(initial, ctx));
+    let mut lowered_calls = std::rc::Rc::unwrap_or_clone(lower_typed_expr(ctx, initial));
 
     for (selector, arguments) in calls {
         let method_id = ctx.method_id[&(curr_class_id, selector)];
         let method = &ctx.methods[method_id.0 as usize];
         let method_return_type = method.return_type;
 
-        let lowered_arguments = lower_many(arguments, ctx);
+        let lowered_arguments = lower_many(ctx, arguments);
 
         lowered_calls = ir::Expr::InstanceCall(
             ir::Expression::new(lowered_calls),
@@ -464,7 +464,7 @@ fn lower_load(ctx: &mut Context, name: String) -> ir::Expr {
     let field_offset = ctx.fields[field_id.0 as usize].offset;
 
     ir::Expr::FieldGet(
-        ir::Expression::new(ir::Expr::SelfRef),
+        ir::Expression::new(lower_variable(ctx, "self".to_string())),
         field_id,
         field_offset,
     )
@@ -479,10 +479,10 @@ fn lower_store(
     let field_id = ctx.field_id[&(class, name)];
     let field_offset = ctx.fields[field_id.0 as usize].offset;
 
-    let lowered_value = lower_typed_expr(value, ctx);
+    let lowered_value = lower_typed_expr(ctx, value);
 
     ir::Expr::FieldSet(
-        ir::Expression::new(ir::Expr::SelfRef),
+        ir::Expression::new(lower_variable(ctx, "self".to_string())),
         field_id,
         field_offset,
         lowered_value,
@@ -502,11 +502,11 @@ fn lower_instance_call(
     };
     let class_id = ctx.class_type_to_id[class_type];
 
-    let lowered_receiver = lower_typed_expr(receiver, ctx);
+    let lowered_receiver = lower_typed_expr(ctx, receiver);
 
     let method_id = ctx.method_id[&(class_id, selector)];
 
-    let lowered_arguments = lower_many(arguments, ctx);
+    let lowered_arguments = lower_many(ctx, arguments);
 
     ir::Expr::InstanceCall(lowered_receiver, method_id, lowered_arguments)
 }
@@ -520,7 +520,7 @@ fn lower_class_call(
     let class_id = ctx.class_id[&class_name];
     let method_id = ctx.method_id[&(class_id, selector)];
 
-    let lowered_arguments = lower_many(arguments, ctx);
+    let lowered_arguments = lower_many(ctx, arguments);
 
     ir::Expr::ClassCall(class_id, method_id, lowered_arguments)
 }
@@ -534,7 +534,7 @@ fn lower_instantiate(
 
     let fields = field_init
         .into_iter()
-        .map(|(_, value)| lower_typed_expr(value, ctx))
+        .map(|(_, value)| lower_typed_expr(ctx, value))
         .collect();
 
     ir::Expr::Instantiate(class_id, fields)
@@ -555,7 +555,6 @@ pub fn lower_program(
     }
 
     let mut ctx = Context {
-        // next_local: 0,
         type_context,
         scoping: Scoping {
             current: 0,
@@ -566,7 +565,6 @@ pub fn lower_program(
                 locals: BTreeMap::new(),
             }],
         },
-        // locals: Default::default(),
         current_class: None,
         class_type_to_id: Default::default(),
         class_id: Default::default(),
@@ -577,22 +575,18 @@ pub fn lower_program(
         fields: Default::default(),
     };
 
-    {
-        for class in &classes {
-            ctx.register_class(class);
-        }
-        for method in &methods {
-            ctx.register_method(method);
-        }
+    for class in &classes {
+        ctx.register_class(class);
+    }
+    for method in &methods {
+        ctx.register_method(method);
     }
 
-    {
-        for class in classes {
-            ctx.add_class(class);
-        }
-        for method in methods {
-            ctx.add_method(method);
-        }
+    for class in classes {
+        ctx.add_class(class);
+    }
+    for method in methods {
+        ctx.add_method(method);
     }
 
     let ir_program = ir::Program::new(ctx.classes, ctx.methods, ctx.fields);

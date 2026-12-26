@@ -1,6 +1,6 @@
 use crate::{shared::Selector, tree::ir};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Value {
     Raw(RawValue),
     Tagged(TaggedValue),
@@ -14,9 +14,17 @@ impl Value {
     pub const fn int(i: i32) -> Self {
         Self::Raw(RawValue::Int(i))
     }
+
+    pub const fn str(s: String) -> Self {
+        Self::Tagged(TaggedValue::Str(s))
+    }
+
+    pub const fn err(e: Box<Value>) -> Self {
+        Self::Tagged(TaggedValue::Err(e))
+    }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum RawValue {
     Int(i32),
 }
@@ -63,7 +71,6 @@ impl std::fmt::Debug for Instance {
 pub struct Env<'env> {
     frames: Vec<Frame>,
 
-    //
     classes: &'env [ir::Class],
     methods: &'env [ir::Method],
     fields: &'env [ir::Field],
@@ -71,10 +78,11 @@ pub struct Env<'env> {
 
 #[derive(Debug)]
 struct Frame {
+    #[allow(unused)]
     curr_class: ir::ClassId,
+    #[allow(unused)]
     curr_method: ir::MethodId,
 
-    self_reg: Value,
     locals: Vec<Value>,
 }
 
@@ -82,25 +90,22 @@ type Stack = Vec<Value>;
 
 impl Env<'_> {
     fn self_reg(&self) -> Value {
-        let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].self_reg.clone()
+        unsafe { self.frames.last().unwrap_unchecked().locals[0].clone() }
     }
 
     fn get_local(&self, &ir::Local(idx): &ir::Local) -> Value {
-        let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].locals[idx as usize].clone()
+        unsafe { self.frames.last().unwrap_unchecked().locals[idx as usize].clone() }
     }
 
     fn put_local(&mut self, &ir::Local(idx): &ir::Local, value: Value) {
-        let curr_frame = self.frames.len() - 1;
-        self.frames[curr_frame].locals[idx as usize] = value;
+        unsafe { self.frames.last_mut().unwrap_unchecked().locals[idx as usize] = value }
     }
 
     fn lookup_method(&self, &ir::MethodId(idx): &ir::MethodId) -> ir::Method {
         self.methods[idx as usize].clone()
     }
 
-    fn lookup_class(&self, ir::ClassId(idx): &ir::ClassId) -> &ir::Class {
+    const fn lookup_class(&self, ir::ClassId(idx): &ir::ClassId) -> &ir::Class {
         &self.classes[*idx as usize]
     }
 }
@@ -110,7 +115,7 @@ fn eval_ir_constant(constant: &ir::Constant, stack: &mut Stack) -> EvalResult {
         ir::Constant::Null => Value::null(),
         ir::Constant::Int(i) => Value::int(*i),
         ir::Constant::Bool(b) => Value::int(*b as i32),
-        ir::Constant::Str(s) => Value::Tagged(TaggedValue::Str(s.clone())),
+        ir::Constant::Str(s) => Value::str(s.to_string()),
     });
     Ok(())
 }
@@ -126,10 +131,7 @@ fn eval_ir_expr(env: &mut Env, mut e: &ir::Expr, stack: &mut Stack) -> EvalResul
                 break Ok(());
             }
             ir::Expr::Constant(constant) => break eval_ir_constant(constant, stack),
-            ir::Expr::SelfRef => {
-                stack.push(env.self_reg());
-                break Ok(());
-            }
+            // ir::Expr::SelfRef => unreachable!(),
             ir::Expr::Let(local, value) => {
                 eval_ir_expr(env, value, stack)?;
                 let evaled_value = unsafe { stack.pop().unwrap_unchecked() };
@@ -171,24 +173,24 @@ fn eval_ir_expr(env: &mut Env, mut e: &ir::Expr, stack: &mut Stack) -> EvalResul
                 break Ok(());
             }
             ir::Expr::InstanceCall(receiver, method_id, arguments) => {
+                let s = stack.len();
                 eval_ir_expr(env, receiver, stack)?;
-                let receiver = unsafe { stack.pop().unwrap_unchecked() };
-                let receiver @ Value::Tagged(TaggedValue::Instance(..)) = receiver else {
+                let receiver = unsafe { stack.last().cloned().unwrap_unchecked() };
+                let Value::Tagged(TaggedValue::Instance(..)) = receiver else {
                     unreachable!()
                 };
 
                 let method = env.lookup_method(method_id);
-                let s = stack.len();
                 eval_ir_many(env, arguments, stack)?;
                 let arguments = stack.drain(s..).collect();
-                break method_call(env, method, receiver, arguments, stack);
+                break method_call(env, method, arguments, stack);
             }
             ir::Expr::ClassCall(_class_id, method_id, arguments) => {
                 let method = env.lookup_method(method_id);
                 let s = stack.len();
                 eval_ir_many(env, arguments, stack)?;
                 let arguments = stack.drain(s..).collect();
-                break method_call(env, method, Value::null(), arguments, stack);
+                break method_call(env, method, arguments, stack);
             }
             ir::Expr::Instantiate(class_id, init) => {
                 let &ir::Class { id, .. } = env.lookup_class(class_id);
@@ -215,7 +217,7 @@ fn eval_ir_expr(env: &mut Env, mut e: &ir::Expr, stack: &mut Stack) -> EvalResul
             ir::Expr::Err(e) => {
                 eval_ir_expr(env, e, stack)?;
                 let e = unsafe { stack.pop().unwrap_unchecked() };
-                stack.push(Value::Tagged(TaggedValue::Err(Box::new(e))));
+                stack.push(Value::err(Box::new(e)));
                 break Ok(());
             }
             ir::Expr::UnwrapErr(e) => {
@@ -231,20 +233,20 @@ fn eval_ir_expr(env: &mut Env, mut e: &ir::Expr, stack: &mut Stack) -> EvalResul
 }
 
 fn eval_ir_many(env: &mut Env, exs: &[ir::Expression], stack: &mut Stack) -> EvalResult {
-    for e in exs {
-        eval_ir_expr(env, e, stack)?
-    }
-    Ok(())
+    exs.iter().try_for_each(|e| eval_ir_expr(env, e, stack))
 }
 
 fn method_call(
     env: &mut Env,
     method: ir::Method,
-    new_self: Value,
     arguments: Vec<Value>,
     stack: &mut Stack,
 ) -> EvalResult {
-    let mut new_locals = vec![Value::Tagged(TaggedValue::Null); method.locals];
+    let mut new_locals = {
+        let mut v = Vec::with_capacity(method.locals);
+        unsafe { v.set_len(method.locals) };
+        v
+    };
 
     for (slot, argument) in arguments.into_iter().enumerate() {
         new_locals[slot] = argument;
@@ -253,7 +255,6 @@ fn method_call(
     env.frames.push(Frame {
         curr_class: method.receiver,
         curr_method: method.id,
-        self_reg: new_self,
         locals: new_locals,
     });
 
@@ -290,15 +291,25 @@ pub fn eval_ir_program(tree: &ir::Program) -> Stack {
     let mut env = env;
     let mut stack = vec![];
 
-    _ = method_call(
-        &mut env,
-        main_method,
-        Value::Tagged(TaggedValue::Null),
-        vec![],
-        &mut stack,
-    );
+    _ = method_call(&mut env, main_method, vec![], &mut stack);
 
     stack
+}
+
+impl std::fmt::Debug for RawValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Int(i) = self;
+        write!(f, "{i}")
+    }
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raw(raw) => write!(f, "{raw:?}"),
+            Self::Tagged(tagged) => write!(f, "{tagged:?}"),
+        }
+    }
 }
 
 #[cfg(test)]

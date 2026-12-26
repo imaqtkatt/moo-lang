@@ -124,8 +124,16 @@ enum Bind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct HoleId(u32);
+
+impl PartialEq for HoleId {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for HoleId {}
 
 #[derive(Debug, Default)]
 pub struct TypeContext {
@@ -216,25 +224,41 @@ impl TypeContext {
         self.holes[id as usize].clone()
     }
 
-    pub fn unify_hole(&self, HoleId(id): HoleId, t: TypeId) -> bool {
+    pub fn unify_hole(&self, HoleId(id): HoleId, t_id: TypeId) -> bool {
         let hole = &self.holes[id as usize];
         let mut hole_mut = hole.0.borrow_mut();
         match &*hole_mut {
-            Some(a) => {
-                let a_ = self.get(*a);
-                let t_ = self.get(t);
-                Type::unify(self, a_, t_, *a, t)
+            Some(a_id) => {
+                let a = self.get(*a_id);
+                let t = self.get(t_id);
+                Type::unify(self, a, t, *a_id, t_id)
             }
             None => {
-                hole_mut.replace(t);
+                hole_mut.replace(t_id);
                 true
+            }
+        }
+    }
+
+    pub fn force(&self, t: TypeId) -> TypeId {
+        let mut t_id = t;
+        loop {
+            match self.get(t_id) {
+                Type::Hole(hole_id) => {
+                    let hole = self.get_hole(*hole_id);
+                    match &*hole.0.borrow() {
+                        Some(link) => t_id = *link,
+                        None => break t_id,
+                    }
+                }
+                _ => break t_id,
             }
         }
     }
 }
 
 // TODO: implement pretty print for Type
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
     Int,
@@ -253,7 +277,7 @@ pub enum Type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClassType(u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TypeVar(u32);
 
 impl Type {
@@ -269,22 +293,22 @@ impl Type {
             (Type::TypeVar(a), Type::TypeVar(b)) => a == b,
 
             (Type::Class(a, b), Type::Class(c, d)) if a == c => {
-                b.iter().zip(d.iter()).all(|(x, y)| {
-                    let x_ = type_context.get(*x);
-                    let y_ = type_context.get(*y);
-                    Type::unify(type_context, x_, y_, *x, *y)
+                b.iter().zip(d.iter()).all(|(x_id, y_id)| {
+                    let x = type_context.get(*x_id);
+                    let y = type_context.get(*y_id);
+                    Type::unify(type_context, x, y, *x_id, *y_id)
                 })
             }
 
             (Type::Null, Type::Nullable(_)) => true,
-            (Type::Nullable(a), Type::Nullable(b)) => {
-                let a_ = type_context.get(*a);
-                let b_ = type_context.get(*b);
-                Type::unify(type_context, a_, b_, *a, *b)
+            (Type::Nullable(a_id), Type::Nullable(b_id)) => {
+                let a = type_context.get(*a_id);
+                let b = type_context.get(*b_id);
+                Type::unify(type_context, a, b, *a_id, *b_id)
             }
-            (a, Type::Nullable(b)) => {
-                let b_ = type_context.get(*b);
-                Type::unify(type_context, a, b_, a_id, *b)
+            (a, Type::Nullable(b_id)) => {
+                let b = type_context.get(*b_id);
+                Type::unify(type_context, a, b, a_id, *b_id)
             }
 
             (Type::Hole(a), Type::Hole(b)) if a == b => true,
@@ -301,9 +325,9 @@ impl Type {
                 let d_ = type_context.get(*d);
                 Type::unify(type_context, b_, d_, *b, *d)
             }
-            (a, Type::Err(b, _)) => {
-                let b_ = type_context.get(*b);
-                Type::unify(type_context, a, b_, a_id, *b)
+            (a, Type::Err(b_id, _)) => {
+                let b = type_context.get(*b_id);
+                Type::unify(type_context, a, b, a_id, *b_id)
             }
 
             (_, _) => false,
@@ -473,6 +497,8 @@ impl Context {
         //     Ok(())?
         // }
 
+        let a = self.type_context.force(a);
+        let b = self.type_context.force(b);
         let a_ = self.type_context.get(a);
         let b_ = self.type_context.get(b);
 
@@ -508,6 +534,21 @@ fn check_expression(
     Ok(synthesis)
 }
 
+fn infer_constant(
+    constant: tree::ast::Constant,
+) -> Result<tree::typed::Typed<tree::typed::Expression>, AnalysisError> {
+    let (constant, r#type) = match constant {
+        tree::ast::Constant::Null => (tree::typed::Constant::Null, NULL_TYPE),
+        tree::ast::Constant::Integer(i) => (tree::typed::Constant::Integer(i), INT_TYPE),
+        tree::ast::Constant::Boolean(b) => (tree::typed::Constant::Boolean(b), BOOL_TYPE),
+        tree::ast::Constant::String(s) => (tree::typed::Constant::String(s), STR_TYPE),
+    };
+
+    let constant = tree::typed::Expression::Constant(constant);
+
+    Ok(tree::typed::Typed::new(constant, r#type))
+}
+
 impl Analyze for tree::ast::Expression {
     type Output = tree::typed::Typed<tree::typed::Expression>;
 
@@ -527,22 +568,7 @@ impl Analyze for tree::ast::Expression {
                 let elaborated = tree::typed::Expression::Load(name);
                 Ok(Self::Output::new(elaborated, t))
             }
-            tree::ast::Expression::Constant(constant) => {
-                let (constant, r#type) = match constant {
-                    tree::ast::Constant::Null => (tree::typed::Constant::Null, NULL_TYPE),
-                    tree::ast::Constant::Integer(i) => {
-                        (tree::typed::Constant::Integer(i), INT_TYPE)
-                    }
-                    tree::ast::Constant::Boolean(b) => {
-                        (tree::typed::Constant::Boolean(b), BOOL_TYPE)
-                    }
-                    tree::ast::Constant::String(s) => (tree::typed::Constant::String(s), STR_TYPE),
-                };
-
-                let constant = tree::typed::Expression::Constant(constant);
-
-                Ok(Self::Output::new(constant, r#type))
-            }
+            tree::ast::Expression::Constant(constant) => infer_constant(constant),
             tree::ast::Expression::SelfRef => Ok(Self::Output::new(
                 tree::typed::Expression::SelfRef,
                 ctx.locals["self"].1,
@@ -569,12 +595,10 @@ impl Analyze for tree::ast::Expression {
             tree::ast::Expression::IfThenElse(condition, consequence, alternative) => {
                 let condition = check_expression(ctx, *condition, BOOL_TYPE)?;
 
-                let consequence = consequence.analyze(ctx)?;
-                let alternative = alternative.analyze(ctx)?;
+                let branch_type = ctx.type_context.new_hole();
+                let consequence = check_expression(ctx, *consequence, branch_type)?;
+                let alternative = check_expression(ctx, *alternative, branch_type)?;
 
-                ctx.check_type(consequence.r#type, alternative.r#type)?;
-
-                let branch_type = consequence.r#type;
                 let if_then_else =
                     tree::typed::Expression::IfThenElse(condition, consequence, alternative);
 
@@ -589,14 +613,18 @@ impl Analyze for tree::ast::Expression {
                         todo!("alias on variable")
                     }
 
-                    let consequence =
-                        ctx.scope(&name, (bind, inner), |ctx| consequence.analyze(ctx))?;
+                    let branch_type = ctx.type_context.new_hole();
 
-                    let alternative =
-                        ctx.scope(&name, (bind, NULL_TYPE), |ctx| alternative.analyze(ctx))?;
+                    let consequence = ctx.scope(&name, (bind, inner), |ctx| {
+                        check_expression(ctx, *consequence, branch_type)
+                    })?;
 
-                    ctx.check_type(consequence.r#type, alternative.r#type)?;
-                    let branch_type = consequence.r#type;
+                    let alternative = ctx.scope(&name, (bind, NULL_TYPE), |ctx| {
+                        check_expression(ctx, *alternative, branch_type)
+                    })?;
+
+                    // ctx.check_type(consequence.r#type, alternative.r#type)?;
+                    // let branch_type = consequence.r#type;
 
                     let nullable = match bind {
                         Bind::Field => tree::typed::Expression::Load(name.clone()),
@@ -617,17 +645,18 @@ impl Analyze for tree::ast::Expression {
                     let nullable = nullable.analyze(ctx)?;
                     let inner = nullable_type(ctx.type_context.get(nullable.r#type))?;
 
+                    let branch_type = ctx.type_context.new_hole();
+
                     let consequence = if let Some(name) = &refined {
-                        ctx.scope(name, (Bind::Local, inner), |ctx| consequence.analyze(ctx))?
+                        ctx.scope(name, (Bind::Local, inner), |ctx| {
+                            check_expression(ctx, *consequence, branch_type)
+                        })?
                     } else {
-                        consequence.analyze(ctx)?
+                        check_expression(ctx, *consequence, branch_type)?
                     };
 
-                    let alternative = alternative.analyze(ctx)?;
+                    let alternative = check_expression(ctx, *alternative, branch_type)?;
 
-                    ctx.check_type(consequence.r#type, alternative.r#type)?;
-
-                    let branch_type = consequence.r#type;
                     let if_let_then_else = tree::typed::Expression::IfLetThenElse(
                         nullable,
                         refined,
@@ -640,7 +669,6 @@ impl Analyze for tree::ast::Expression {
             }
             tree::ast::Expression::Seq(a, b) => {
                 let a = check_expression(ctx, *a, VOID_TYPE)?;
-
                 let b = b.analyze(ctx)?;
                 let seq_type = b.r#type;
 

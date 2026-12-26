@@ -122,7 +122,7 @@ fn compile_expr(
     match expr {
         ir::Expr::Variable(local) => compile_variable(f, local.0),
         ir::Expr::Constant(constant) => compile_constant(f, constant),
-        ir::Expr::SelfRef => write!(f, "this"),
+        // ir::Expr::SelfRef => write!(f, "this"),
         ir::Expr::Let(local, expr) => compile_let(f, prog, local, expr),
         ir::Expr::If(condition, consequence, alternative) => {
             compile_expr(f, prog, condition)?;

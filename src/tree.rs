@@ -48,7 +48,7 @@ pub mod ast {
         String(String),
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug)]
     pub enum Type {
         Int,
         Bool,
@@ -205,8 +205,7 @@ pub mod ir {
     pub enum Expr {
         Variable(Local),
         Constant(Constant),
-        SelfRef,
-
+        // SelfRef,
         Let(Local, Expression),
         Err(Expression),
 
@@ -234,13 +233,13 @@ pub mod ir {
         Str(String),
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Copy, Debug)]
     pub struct Local(pub u32);
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Copy, Debug)]
     pub struct FieldId(pub u32);
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Copy, Debug)]
     pub struct MethodId(pub u32);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -266,7 +265,7 @@ pub mod ir {
         }
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug)]
     pub enum MethodType {
         Class,
         Instance,

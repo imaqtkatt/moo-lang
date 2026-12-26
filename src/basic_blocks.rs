@@ -105,7 +105,7 @@ fn ir_expr_to_bb(
                 )
             }
         },
-        ir::Expr::SelfRef => bb::Ref::SelfRef,
+        // ir::Expr::SelfRef => bb::Ref::SelfRef,
         ir::Expr::Let(local, expr) => {
             let src = ir_expr_to_bb(ctx, curr, continuation, expr);
             ctx.add(
