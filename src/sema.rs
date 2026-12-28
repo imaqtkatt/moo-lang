@@ -21,6 +21,7 @@ pub struct Context {
 
     pub type_context: TypeContext,
     expected_error: Option<TypeId>,
+    expected_nullable: Option<TypeId>,
     // substitutions: BTreeMap<TypeVar, Type>,
 }
 
@@ -581,16 +582,36 @@ impl Analyze for tree::ast::Expression {
                 Ok(Self::Output::new(tree::typed::Expression::Err(err), t))
             }
             tree::ast::Expression::Propagate(e) => {
-                let success_hole = ctx.type_context.new_hole();
-                let err_type = ctx.expected_error.ok_or(AnalysisError::CannotPropagate)?;
-                let expected = ctx.type_context.put(Type::Err(success_hole, err_type));
+                enum PropagationType {
+                    Err(TypeId),
+                    Nullable(TypeId),
+                }
 
-                let err = check_expression(ctx, *e, expected)?;
+                let propagation = match () {
+                    _ if let Some(err) = ctx.expected_error => PropagationType::Err(err),
+                    _ if let Some(null) = ctx.expected_nullable => PropagationType::Nullable(null),
+                    _ => Err(AnalysisError::CannotPropagate)?,
+                };
 
-                Ok(Self::Output::new(
-                    tree::typed::Expression::Propagate(err),
-                    success_hole,
-                ))
+                match propagation {
+                    PropagationType::Err(err_type) => {
+                        let success_hole = ctx.type_context.new_hole();
+                        let expected = ctx.type_context.put(Type::Err(success_hole, err_type));
+                        let e = check_expression(ctx, *e, expected)?;
+                        Ok(Self::Output::new(
+                            tree::typed::Expression::PropagateErr(e),
+                            success_hole,
+                        ))
+                    }
+                    PropagationType::Nullable(inner) => {
+                        let expected = ctx.type_context.put(Type::Nullable(inner));
+                        let e = check_expression(ctx, *e, expected)?;
+                        Ok(Self::Output::new(
+                            tree::typed::Expression::PropagateNullable(e),
+                            inner,
+                        ))
+                    }
+                }
             }
             tree::ast::Expression::IfThenElse(condition, consequence, alternative) => {
                 let condition = check_expression(ctx, *condition, BOOL_TYPE)?;
@@ -1118,14 +1139,28 @@ fn define_method(
             _ = ctx.bind(a, (Bind::Local, *b));
         }
 
-        let expected_error = match ctx.type_context.get(method_type.return_type) {
-            Type::Err(_, err) => Some(*err),
-            _ => None,
+        enum Propagation {
+            Err(Option<TypeId>),
+            Nullable(Option<TypeId>),
+            None,
+        }
+        let prev_propagation = match ctx.type_context.get(method_type.return_type) {
+            Type::Err(_, err) => {
+                Propagation::Err(std::mem::replace(&mut ctx.expected_error, Some(*err)))
+            }
+            Type::Nullable(inner) => {
+                Propagation::Nullable(std::mem::replace(&mut ctx.expected_nullable, Some(*inner)))
+            }
+            _ => Propagation::None,
         };
 
-        let prev_err_type = std::mem::replace(&mut ctx.expected_error, expected_error);
+        // let prev_err_type = std::mem::replace(&mut ctx.expected_error, expected_error);
         let body = check_expression(ctx, method.body, method_type.return_type)?;
-        ctx.expected_error = prev_err_type;
+        match prev_propagation {
+            Propagation::Err(type_id) => ctx.expected_error = type_id,
+            Propagation::Nullable(type_id) => ctx.expected_nullable = type_id,
+            Propagation::None => {}
+        };
         ctx.locals.clear();
         body
     };
@@ -1162,6 +1197,7 @@ pub fn analyze_program(
 
         type_context: TypeContext::new(),
         expected_error: None,
+        expected_nullable: None,
     };
 
     // let string_class = {

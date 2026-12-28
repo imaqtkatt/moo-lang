@@ -314,6 +314,7 @@ impl<'a> Parser<'a> {
             TokenType::Equal => Precedence::Assign,
             TokenType::FatArrow
             | TokenType::QuestionMark
+            | TokenType::ExclamationMark
             | TokenType::TypeInt
             | TokenType::TypeBool
             | TokenType::TypeStr
@@ -463,7 +464,7 @@ impl<'a> Parser<'a> {
             _ => self.parse_primary_type(underscore),
         }?;
 
-        if self.consume(TokenType::Or) {
+        if self.consume(TokenType::ExclamationMark) {
             let e = self.parse_type(underscore)?;
             t = ast::Type::Err(Box::new(t), Box::new(e));
         }

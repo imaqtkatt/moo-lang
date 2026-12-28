@@ -241,6 +241,7 @@ fn ir_expr_to_bb(
         }
         ir::Expr::Err(expr) => bb::Ref::Unit,
         ir::Expr::UnwrapErr(expr) => bb::Ref::Unit,
+        ir::Expr::UnwrapNull(expr) => bb::Ref::Unit,
     };
 
     if let Some(cont) = continuation {

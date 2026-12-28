@@ -28,6 +28,7 @@ pub enum TokenType {
     And,
 
     QuestionMark,
+    ExclamationMark,
     TypeInt,
     TypeBool,
     TypeStr,
@@ -203,6 +204,7 @@ impl<'a> Lexer<'a> {
             ';' => TokenType::Semicolon,
             '&' => TokenType::Ampersand,
             '?' => TokenType::QuestionMark,
+            '!' => TokenType::ExclamationMark,
             '\'' => return self.string(),
             '=' if self.consume('>') => TokenType::FatArrow,
             '=' => TokenType::Equal,
@@ -267,6 +269,7 @@ impl Token {
             | TokenType::Ampersand
             | TokenType::Equal
             | TokenType::QuestionMark
+            | TokenType::ExclamationMark
             | TokenType::Underscore => self.start + 1,
 
             TokenType::FatArrow | TokenType::If | TokenType::As | TokenType::In | TokenType::Or => {

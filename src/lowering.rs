@@ -278,7 +278,8 @@ fn lower_expr(e: typed::Expression, ctx: &mut Context) -> ir::Expr {
             lower_instantiate(ctx, class_name, field_init)
         }
         typed::Expression::Err(e) => ir::Expr::Err(lower_typed_expr(ctx, e)),
-        typed::Expression::Propagate(e) => ir::Expr::UnwrapErr(lower_typed_expr(ctx, e)),
+        typed::Expression::PropagateErr(e) => ir::Expr::UnwrapErr(lower_typed_expr(ctx, e)),
+        typed::Expression::PropagateNullable(e) => ir::Expr::UnwrapNull(lower_typed_expr(ctx, e)),
     }
 }
 

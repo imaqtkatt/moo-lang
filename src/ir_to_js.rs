@@ -215,6 +215,7 @@ fn compile_expr(
         }
         ir::Expr::Err(_) => Ok(()),
         ir::Expr::UnwrapErr(_) => Ok(()),
+        ir::Expr::UnwrapNull(_) => Ok(()),
     }
 }
 

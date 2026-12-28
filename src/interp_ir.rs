@@ -228,6 +228,14 @@ fn eval_ir_expr(env: &mut Env, mut e: &ir::Expr, stack: &mut Stack) -> EvalResul
                     _ => break Ok(()),
                 }
             }
+            ir::Expr::UnwrapNull(e) => {
+                eval_ir_expr(env, e, stack)?;
+                let e = unsafe { stack.last().unwrap_unchecked() };
+                match e {
+                    Value::Tagged(TaggedValue::Null) => break Err(()),
+                    _ => break Ok(()),
+                }
+            }
         }
     }
 }

@@ -113,7 +113,8 @@ pub mod typed {
         Constant(Constant),
         SelfRef,
         Err(Typed<Expression>),
-        Propagate(Typed<Expression>),
+        PropagateErr(Typed<Expression>),
+        PropagateNullable(Typed<Expression>),
         Let(String, Typed<Expression>),
         IfThenElse(Typed<Expression>, Typed<Expression>, Typed<Expression>),
         IfLetThenElse(
@@ -212,6 +213,7 @@ pub mod ir {
         If(Expression, Expression, Expression),
         IfNotNull(Expression, Expression, Expression),
         UnwrapErr(Expression),
+        UnwrapNull(Expression),
         Seq(Expression, Expression),
 
         FieldGet(Expression, FieldId, u32),
